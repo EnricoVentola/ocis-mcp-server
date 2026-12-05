@@ -220,10 +220,10 @@ func (v *Verifier) checkUserinfo(ctx context.Context, token string) error {
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 
-	switch {
-	case resp.StatusCode == http.StatusOK:
+	switch resp.StatusCode {
+	case http.StatusOK:
 		return nil
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return fmt.Errorf("%w: rejected by OAuth issuer", auth.ErrInvalidToken)
 	default:
 		return fmt.Errorf("OAuth issuer userinfo returned HTTP %d", resp.StatusCode)

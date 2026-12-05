@@ -26,7 +26,9 @@ Before we start, make sure you have:
 - [ ] A computer (Mac, Windows, or Linux)
 - [ ] An **oCIS server** running somewhere (your school or organization might have one,
       or you can [run one with Docker](https://doc.owncloud.com/ocis/next/quickstart/docker.html))
-- [ ] Either **Claude Desktop** or **Ollama** installed (we'll cover both below)
+- [ ] Either **Claude Desktop** or **Ollama** installed (we'll cover both below), or a
+      **claude.ai** account if you want to use the server from the web (see
+      [Connect from claude.ai](#connect-from-claudeai-everyone-signs-in-as-themselves))
 - [ ] **Go** installed (version 1.25 or newer) -- only needed if building from source.
       Get it from [go.dev/dl](https://go.dev/dl/). Not needed if you download a pre-built binary.
 
@@ -337,6 +339,78 @@ You'll get a chat prompt. Try typing:
 
 ---
 
+## Connect from claude.ai (everyone signs in as themselves)
+
+The setups above run the MCP server on your own computer with **one** app token. If you want to use
+oCIS from **claude.ai** in the browser (or let several people use it), you can run the server on a
+web server instead and let everyone **sign in with their own oCIS account**. Each person then only
+sees and changes what they are allowed to in oCIS -- nobody borrows anyone else's permissions.
+
+```
+You  -->  claude.ai  -->  MCP Server (your website)  -->  oCIS
+               |                                     (as you!)
+               +--->  Sign in at your identity provider (e.g. Authentik)
+```
+
+This needs a bit more setup than the desktop way. You need:
+
+- [ ] Your oCIS uses an **identity provider** for login (for example Authentik or Keycloak)
+- [ ] A server with **Docker** and a **public HTTPS address** for the MCP server, such as
+      `https://mcp.example.com` (the [`docker-compose.yml`](docker-compose.yml) in this repo is
+      ready for a Traefik reverse proxy)
+
+### Step 1: Find two values from your oCIS
+
+1. **The issuer.** This is the `OCIS_OIDC_ISSUER` setting of your oCIS, for example
+   `https://auth.example.com/application/o/ocis/`.
+2. **The client ID.** Open `https://<your-ocis>/config.json` in your browser and look for
+   `"client_id"` under `"openIdConnect"`. It is *not* always `web` -- with Authentik it is usually a
+   long random string.
+
+### Step 2: Tell your identity provider about claude.ai
+
+In your identity provider, open the app (in Authentik: the **provider**) that oCIS uses for login:
+
+- Add `https://claude.ai/api/mcp/auth_callback` to its **Redirect URIs**. Keep the entries that are
+  already there, or oCIS logins break!
+- Make sure the `offline_access` scope is allowed, so you don't have to sign in again every few
+  minutes.
+
+### Step 3: Start the server
+
+Set these in your `docker-compose.yml` or Portainer stack (see [`.env.example`](.env.example)):
+
+```bash
+OCIS_MCP_OCIS_URL=https://ocis.example.com
+OCIS_MCP_TRANSPORT=http
+OCIS_MCP_AUTH_MODE=oauth
+OCIS_MCP_OAUTH_ISSUER=https://auth.example.com/application/o/ocis/   # from Step 1
+OCIS_MCP_OAUTH_AUDIENCE=<client ID from Step 1>
+OCIS_MCP_PUBLIC_URL=https://mcp.example.com/mcp
+```
+
+Do **not** set an app token or `OCIS_MCP_HTTP_SECRET` in this mode -- the server refuses to start if
+you do, because nobody should share one identity here.
+
+Your reverse proxy must send both `/mcp` and `/.well-known/oauth-protected-resource` to the server.
+
+**Check it works:** opening `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` in a
+browser should show a little JSON document with your issuer in it.
+
+### Step 4: Add the connector in claude.ai
+
+1. In claude.ai go to **Settings > Connectors > Add custom connector**.
+2. URL: `https://mcp.example.com/mcp`
+3. Choose **OAuth** with your own client and enter the **client ID** from Step 1. Leave the
+   secret empty.
+4. Click connect and sign in at your identity provider.
+
+Then try "List my spaces". If something goes wrong, look at the server's logs: rejected sign-ins are
+logged with the reason (for example "token was not issued to this client" means the client ID in
+Step 1 or 3 is wrong).
+
+---
+
 ## Using the Install Script
 
 We've included a helper script that checks your system and helps set things up. Run it from the
@@ -381,6 +455,8 @@ Replace `/path/to/ocis-mcp-server` with the actual location of the file.
 
 ### "Authentication failed" or "401 error"
 
+- Using claude.ai sign-in (`OCIS_MCP_AUTH_MODE=oauth`)? Check the server log for an
+  `OAuth token rejected` line: it says why (wrong client ID, wrong issuer, expired).
 - Check that your app token user and value are correct.
 - Make sure there are no extra spaces when you copy-paste the token.
 - The token might have expired -- create a new one.

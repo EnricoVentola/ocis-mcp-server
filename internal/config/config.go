@@ -204,7 +204,7 @@ func (c *Config) validateOAuth() error {
 		if err != nil || u.Host == "" {
 			return fmt.Errorf("invalid %s %q", v.name, v.val)
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && c.Insecure) {
+		if u.Scheme != "https" && (u.Scheme != "http" || !c.Insecure) {
 			return fmt.Errorf("%s must use https (set OCIS_MCP_INSECURE=true to allow http, dev only), got %q", v.name, v.val)
 		}
 	}
