@@ -9,11 +9,15 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
 	"github.com/owncloud/ocis-mcp-server/internal/config"
 	"github.com/owncloud/ocis-mcp-server/internal/middleware"
+	"github.com/owncloud/ocis-mcp-server/internal/oauth"
 	"github.com/owncloud/ocis-mcp-server/internal/tools"
 )
 
@@ -69,16 +73,54 @@ func main() {
 	}
 }
 
+// mountOAuth serves /mcp as an OAuth protected resource: callers present an access token
+// from the issuer oCIS trusts (e.g. Authentik), which is verified and then forwarded to oCIS
+// so each tool call runs as that user. Clients discover the issuer through the RFC 9728
+// metadata document advertised in the 401 WWW-Authenticate challenge.
+func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cfg *config.Config) {
+	verifier := oauth.NewVerifier(cfg.OAuthIssuer, cfg.OAuthAudience, cfg.NewHTTPClient())
+	server.AddReceivingMiddleware(oauth.ForwardToken())
+
+	requireToken := auth.RequireBearerToken(verifier.Verify, &auth.RequireBearerTokenOptions{
+		ResourceMetadataURL: cfg.ResourceMetadataURL(),
+		ClockSkew:           30 * time.Second,
+	})
+	mux.Handle("/mcp", middleware.SecurityHeaders(requireToken(handler)))
+
+	metadata := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource:               cfg.PublicURL,
+		AuthorizationServers:   []string{cfg.OAuthIssuer},
+		ScopesSupported:        cfg.OAuthScopes,
+		BearerMethodsSupported: []string{"header"},
+		ResourceName:           "oCIS MCP Server",
+	})
+	mux.Handle(cfg.ResourceMetadataPath(), metadata)
+	// Some clients look for the metadata at the root well-known path only.
+	if cfg.ResourceMetadataPath() != "/.well-known/oauth-protected-resource" {
+		mux.Handle("/.well-known/oauth-protected-resource", metadata)
+	}
+
+	slog.Info("per-user OAuth enabled",
+		"issuer", cfg.OAuthIssuer,
+		"client_id", cfg.OAuthAudience,
+		"resource", cfg.PublicURL,
+		"resource_metadata", cfg.ResourceMetadataURL())
+}
+
 func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config) {
 	handler := mcp.NewStreamableHTTPHandler(
 		func(_ *http.Request) *mcp.Server { return server },
 		nil,
 	)
 
-	// Authenticate every /mcp request with a bearer token (no-op when no secret is set;
-	// config validation forbids that on a non-loopback bind), then add security headers.
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", middleware.SecurityHeaders(middleware.RequireBearer(cfg.HTTPSecret)(handler)))
+	if cfg.AuthMode == "oauth" {
+		mountOAuth(mux, server, handler, cfg)
+	} else {
+		// Authenticate every /mcp request with a bearer token (no-op when no secret is set;
+		// config validation forbids that on a non-loopback bind), then add security headers.
+		mux.Handle("/mcp", middleware.SecurityHeaders(middleware.RequireBearer(cfg.HTTPSecret)(handler)))
+	}
 
 	addr := cfg.HTTPAddr
 	if !cfg.IsLoopbackBind() {
@@ -91,8 +133,8 @@ func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config) {
 		slog.Error("failed to listen", "addr", addr, "error", err)
 		os.Exit(1)
 	}
-	slog.Info("HTTP transport listening", "addr", addr, "authenticated", cfg.HTTPAuthEnabled())
-	if !cfg.HTTPAuthEnabled() {
+	slog.Info("HTTP transport listening", "addr", addr, "authenticated", cfg.HTTPAuthEnabled() || cfg.AuthMode == "oauth")
+	if !cfg.HTTPAuthEnabled() && cfg.AuthMode != "oauth" {
 		slog.Warn("HTTP transport is UNAUTHENTICATED (OCIS_MCP_HTTP_SECRET not set): any client that can reach this address can invoke every tool with the server's oCIS credentials. Set OCIS_MCP_HTTP_SECRET to require an 'Authorization: Bearer' token.",
 			"addr", addr)
 	}

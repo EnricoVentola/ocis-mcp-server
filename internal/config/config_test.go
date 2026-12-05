@@ -14,6 +14,7 @@ func clearEnv() {
 		"OCIS_MCP_OIDC_ACCESS_TOKEN", "OCIS_MCP_EDUCATION_ACCESS_TOKEN",
 		"OCIS_MCP_TRANSPORT", "OCIS_MCP_HTTP_ADDR", "OCIS_MCP_HTTP_SECRET", "OCIS_MCP_LOG_LEVEL",
 		"OCIS_MCP_INSECURE", "OCIS_MCP_TLS_SKIP_VERIFY", "OCIS_MCP_HTTP_TIMEOUT",
+		"OCIS_MCP_OAUTH_ISSUER", "OCIS_MCP_OAUTH_AUDIENCE", "OCIS_MCP_PUBLIC_URL", "OCIS_MCP_OAUTH_SCOPES",
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -320,5 +321,73 @@ func TestLoadHTTP_LoopbackWithoutSecretAllowed(t *testing.T) {
 				t.Error("HTTPAuthEnabled() = true, want false (no secret set)")
 			}
 		})
+	}
+}
+
+func setOAuthEnv() {
+	clearEnv()
+	_ = os.Setenv("OCIS_MCP_OCIS_URL", "https://ocis.example.com")
+	_ = os.Setenv("OCIS_MCP_AUTH_MODE", "oauth")
+	_ = os.Setenv("OCIS_MCP_TRANSPORT", "http")
+	_ = os.Setenv("OCIS_MCP_HTTP_ADDR", "0.0.0.0:8090")
+	_ = os.Setenv("OCIS_MCP_OAUTH_ISSUER", "https://auth.example.com/application/o/ocis/")
+	_ = os.Setenv("OCIS_MCP_OAUTH_AUDIENCE", "claude-client")
+	_ = os.Setenv("OCIS_MCP_PUBLIC_URL", "https://mcp.example.com/mcp")
+}
+
+func TestLoadOAuth_Valid(t *testing.T) {
+	setOAuthEnv()
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AuthMode != "oauth" {
+		t.Errorf("AuthMode = %q, want oauth", cfg.AuthMode)
+	}
+	if len(cfg.OAuthScopes) != 4 {
+		t.Errorf("default OAuthScopes = %v", cfg.OAuthScopes)
+	}
+	if got, want := cfg.ResourceMetadataURL(), "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"; got != want {
+		t.Errorf("ResourceMetadataURL = %q, want %q", got, want)
+	}
+	if got, want := cfg.ResourceMetadataPath(), "/.well-known/oauth-protected-resource/mcp"; got != want {
+		t.Errorf("ResourceMetadataPath = %q, want %q", got, want)
+	}
+}
+
+func TestLoadOAuth_Invalid(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"stdio transport", map[string]string{"OCIS_MCP_TRANSPORT": "stdio"}},
+		{"with shared secret", map[string]string{"OCIS_MCP_HTTP_SECRET": "s"}},
+		{"with app token", map[string]string{"OCIS_MCP_APP_TOKEN_USER": "a", "OCIS_MCP_APP_TOKEN_VALUE": "t"}},
+		{"with static oidc token", map[string]string{"OCIS_MCP_OIDC_ACCESS_TOKEN": "t"}},
+		{"missing issuer", map[string]string{"OCIS_MCP_OAUTH_ISSUER": ""}},
+		{"missing audience", map[string]string{"OCIS_MCP_OAUTH_AUDIENCE": ""}},
+		{"missing public url", map[string]string{"OCIS_MCP_PUBLIC_URL": ""}},
+		{"http issuer", map[string]string{"OCIS_MCP_OAUTH_ISSUER": "http://auth.example.com/"}},
+		{"http public url", map[string]string{"OCIS_MCP_PUBLIC_URL": "http://mcp.example.com/mcp"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setOAuthEnv()
+			for k, v := range tt.env {
+				_ = os.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatal("expected error")
+			}
+		})
+	}
+}
+
+func TestLoadUnknownAuthMode(t *testing.T) {
+	clearEnv()
+	_ = os.Setenv("OCIS_MCP_OCIS_URL", "https://ocis.example.com")
+	_ = os.Setenv("OCIS_MCP_AUTH_MODE", "oauht")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error for unknown auth mode")
 	}
 }

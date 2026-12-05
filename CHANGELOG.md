@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Per-user OAuth on the HTTP transport** (`OCIS_MCP_AUTH_MODE=oauth`). The server acts as
+  an OAuth protected resource (RFC 9728) for the OIDC provider oCIS trusts, such as Authentik.
+  Callers sign in there; each access token is checked (issuer, audience, expiry, and the
+  issuer's userinfo endpoint) and forwarded to oCIS, so tools run as the signed-in user and
+  no shared oCIS credential is configured. Uses only the existing go-sdk dependency.
+- `docker-compose.yml` (shared app token) and `docker-compose.authentik.yml` (per-user
+  sign-in) stacks for Traefik / Portainer, with `.env.example`.
+
+### Changed
+
+- `OCIS_MCP_AUTH_MODE` now rejects unknown values instead of silently running without
+  credentials.
+
 ## [1.1.0] - 2026-07-14
 
 ### Added
