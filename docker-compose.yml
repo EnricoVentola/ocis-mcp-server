@@ -3,7 +3,7 @@ services:
   #temp while we experiment: builds from Git. Set OCIS_MCP_GIT_CONTEXT to test another branch,
   # e.g. https://github.com/enricoventola/ocis-mcp-server.git#claude/admin-dashboard-179647905322583
     build:
-      context: ${OCIS_MCP_GIT_CONTEXT:-https://github.com/enricoventola/ocis-mcp-server.git#main}
+      context: https://github.com/enricoventola/ocis-mcp-server.git#claude/admin-dashboard-179647905322583
     image: ocis-mcp-server:oauth-local
     pull_policy: build
     container_name: ocis-mcp
