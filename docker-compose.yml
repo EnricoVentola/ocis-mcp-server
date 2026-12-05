@@ -4,6 +4,7 @@ services:
     build:
       context: https://github.com/enricoventola/ocis-mcp-server.git#claude/upbeat-hamilton-gtqeax
     image: ocis-mcp-server:oauth-local
+    pull_policy: build
     container_name: ocis-mcp
     restart: unless-stopped
     
