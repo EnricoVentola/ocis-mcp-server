@@ -1,19 +1,22 @@
 services:
   ocis-mcp:
-    image: owncloud/ocis-mcp-server:${OCIS_MCP_IMAGE_TAG:-1.1.0}
+  #temp while we experiment
+    build:
+      context: https://github.com/enricoventola/ocis-mcp-server.git#claude/upbeat-hamilton-gtqeax
+    image: ocis-mcp-server:oauth-local
     container_name: ocis-mcp
     restart: unless-stopped
     
     environment:
       OCIS_MCP_OCIS_URL: ${OCIS_MCP_OCIS_URL:?set OCIS_MCP_OCIS_URL, e.g. https://cloud.example.com}
-      OCIS_MCP_AUTH_MODE: app-token
-      OCIS_MCP_APP_TOKEN_USER: ${OCIS_MCP_APP_TOKEN_USER:?set OCIS_MCP_APP_TOKEN_USER (the oCIS user that created the app token)}
-      OCIS_MCP_APP_TOKEN_VALUE: ${OCIS_MCP_APP_TOKEN_VALUE:?set OCIS_MCP_APP_TOKEN_VALUE}
-
+      OCIS_MCP_AUTH_MODE: oauth
+      OCIS_MCP_OAUTH_ISSUER: ${OCIS_MCP_OAUTH_ISSUER:?set OCIS_MCP_OAUTH_ISSUER}
+      OCIS_MCP_OAUTH_AUDIENCE: ${OCIS_MCP_OAUTH_AUDIENCE:?set OCIS_MCP_OAUTH_AUDIENCE}
+      OCIS_MCP_PUBLIC_URL: https://${MCP_DOMAIN}/mcp
+      
       # --- MCP endpoint (claude.ai -> MCP server) ---
       OCIS_MCP_TRANSPORT: http
       OCIS_MCP_HTTP_ADDR: 0.0.0.0:8090
-      OCIS_MCP_HTTP_SECRET: ${OCIS_MCP_HTTP_SECRET:?set OCIS_MCP_HTTP_SECRET (openssl rand -hex 32)}
       OCIS_MCP_LOG_LEVEL: ${OCIS_MCP_LOG_LEVEL:-info}
       OCIS_MCP_HTTP_TIMEOUT: ${OCIS_MCP_HTTP_TIMEOUT:-30s}
 
@@ -37,7 +40,7 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK}
-      traefik.http.routers.ocis-mcp.rule: Host(`${MCP_DOMAIN:?set MCP_DOMAIN, e.g. mcp.example.com}`) && PathPrefix(`/mcp`)
+      traefik.http.routers.ocis-mcp.rule: Host(`${MCP_DOMAIN:?set MCP_DOMAIN}`) && (PathPrefix(`/mcp`) || PathPrefix(`/.well-known/oauth-protected-resource`))
       traefik.http.routers.ocis-mcp.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
       traefik.http.services.ocis-mcp.loadbalancer.server.port: "8090"
       traefik.http.routers.ocis-mcp.middlewares: ocis-mcp-allowlist,ocis-mcp-ratelimit
