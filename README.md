@@ -104,7 +104,7 @@ export OCIS_MCP_OIDC_ACCESS_TOKEN="<access-token>"
 | `OCIS_MCP_OAUTH_AUDIENCE` | oauth | OAuth client ID the MCP client signs in with; tokens for other clients are rejected |
 | `OCIS_MCP_PUBLIC_URL` | oauth | Public URL of the endpoint, e.g. `https://mcp.example.com/mcp` |
 | `OCIS_MCP_OAUTH_SCOPES` | No | Scopes advertised to clients (default `openid profile email offline_access`) |
-| `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info`, `warn`, `error` |
+| `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info` (default), `warn`, `error`. See [Logging](#logging) |
 
 ### Securing the HTTP transport
 
@@ -197,6 +197,24 @@ Security notes:
   stops tokens issued to other applications from being used.
 - Anyone who can sign in at Authentik and use oCIS can use the connector with their own
   permissions. Restrict access with an Authentik policy on the application if needed.
+
+### Reading office documents
+
+`ocis_download_file` and `ocis_find_and_download` return the text of Word, Excel and PowerPoint
+files (`.docx`, `.xlsx`, `.pptx`) and their OpenDocument equivalents (`.odt`, `.ods`, `.odp`),
+extracted with the Go standard library only. Headings, list items, table cells and sheet or slide
+boundaries are kept as plain-text structure; formatting and images are dropped. The result's
+`extracted_from` field names the format. Documents up to 20 MiB are read, and up to 100 KiB of
+text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not extracted.
+
+### Logging
+
+Logs go to stderr in logfmt. Tokens, secrets, tool arguments and file contents are never logged.
+
+| Level | What is logged |
+|---|---|
+| `info` | Each tool call: tool name, user, duration. Failed calls and rejected OAuth tokens (with the reason) at `warn` |
+| `debug` | Also every other MCP request, each oCIS API request (method, path, status, duration) and OAuth token verification |
 
 ### MCP Resources and Prompts
 

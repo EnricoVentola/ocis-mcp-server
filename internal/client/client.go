@@ -74,10 +74,15 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("preparing HTTP request: %w", err)
 		}
 
+		start := time.Now()
 		resp, err := c.http.Do(attemptReq)
 		if err != nil {
+			slog.Debug("oCIS request failed", "method", req.Method, "path", req.URL.Path, "error", err)
 			return nil, fmt.Errorf("HTTP request failed: %w", err)
 		}
+		// Path only: queries can carry search terms, and headers carry credentials.
+		slog.Debug("oCIS request", "method", req.Method, "path", req.URL.Path,
+			"status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds())
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			_ = resp.Body.Close()

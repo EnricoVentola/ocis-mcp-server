@@ -123,12 +123,14 @@ func (v *Verifier) Verify(ctx context.Context, token string, _ *http.Request) (*
 
 	key := sha256.Sum256([]byte(token))
 	if info := v.cached(key, now); info != nil {
+		slog.Debug("OAuth token accepted from cache", "user", c.PreferredUsername)
 		return info, nil
 	}
 
 	if err := v.checkUserinfo(ctx, token); err != nil {
 		return nil, err
 	}
+	slog.Debug("OAuth token verified with issuer", "user", c.PreferredUsername, "expires", exp.UTC().Format(time.RFC3339))
 
 	info := &auth.TokenInfo{
 		Scopes:     strings.Fields(c.Scope),

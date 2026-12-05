@@ -54,7 +54,7 @@ type SearchByTagInput struct {
 func registerSearch(s *mcp.Server, c *client.Client) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_search",
-		Description: "Full-text search across files and folders. Returns matching resources with highlights and relevance scores.",
+		Description: "Search files and folders by name (substring match; '*' and '?' wildcards supported), across all spaces or within one space. Content search works only if the oCIS server has full-text search enabled. Returns matching resources with highlights and relevance scores.",
 		Annotations: readOnlyAnnotations(),
 	}, handleSearch(c))
 
@@ -113,6 +113,16 @@ func wrapSearchPattern(pattern string) string {
 	return "*" + pattern + "*"
 }
 
+// scopedPattern restricts a search to one space. oCIS ignores the REPORT request path when
+// searching, so the space must be named in the query itself with a KQL scope term (as the web
+// UI does); without it, results from every space the user can access are returned.
+func scopedPattern(pattern, spaceID string) string {
+	if spaceID == "" {
+		return pattern
+	}
+	return pattern + " scope:" + spaceID
+}
+
 func handleSearch(c *client.Client) mcp.ToolHandlerFor[SearchInput, SearchOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, input SearchInput) (*mcp.CallToolResult, SearchOutput, error) {
 		if err := client.ValidateID("pattern", input.Pattern); err != nil {
@@ -120,7 +130,7 @@ func handleSearch(c *client.Client) mcp.ToolHandlerFor[SearchInput, SearchOutput
 		}
 		limit := client.ValidateLimit(input.Limit)
 
-		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), wrapSearchPattern(input.Pattern), limit, input.Offset)
+		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), scopedPattern(wrapSearchPattern(input.Pattern), input.SpaceID), limit, input.Offset)
 		if err != nil {
 			return nil, SearchOutput{}, err
 		}
@@ -145,7 +155,7 @@ func handleSearchByTag(c *client.Client) mcp.ToolHandlerFor[SearchByTagInput, Se
 		// Use tag: prefix filter for tag-based search.
 		pattern := fmt.Sprintf("Tags:%s", input.Tag)
 
-		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), pattern, limit, input.Offset)
+		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), scopedPattern(pattern, input.SpaceID), limit, input.Offset)
 		if err != nil {
 			return nil, SearchOutput{}, err
 		}

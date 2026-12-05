@@ -51,6 +51,7 @@ func main() {
 	)
 
 	tools.RegisterAll(server, ocisClient, cfg)
+	server.AddReceivingMiddleware(middleware.LogRequests(cfg.AppTokenUser))
 
 	slog.Info("starting ocis-mcp-server",
 		"version", version,
@@ -81,7 +82,16 @@ func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cf
 	verifier := oauth.NewVerifier(cfg.OAuthIssuer, cfg.OAuthAudience, cfg.NewHTTPClient())
 	server.AddReceivingMiddleware(oauth.ForwardToken())
 
-	requireToken := auth.RequireBearerToken(verifier.Verify, &auth.RequireBearerTokenOptions{
+	// Log why a presented token was rejected; the token itself is never logged. Requests
+	// without any token (the normal first step of OAuth discovery) are not logged.
+	verify := func(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
+		info, err := verifier.Verify(ctx, token, r)
+		if err != nil {
+			slog.Warn("OAuth token rejected", "reason", err.Error(), "client", middleware.ClientIP(r))
+		}
+		return info, err
+	}
+	requireToken := auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: cfg.ResourceMetadataURL(),
 		ClockSkew:           30 * time.Second,
 	})

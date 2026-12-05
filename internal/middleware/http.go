@@ -4,6 +4,7 @@ package middleware
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -36,6 +37,11 @@ func RequireBearer(secret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !validBearer(r, want) {
+				if r.Header.Get("Authorization") == "" {
+					slog.Debug("rejected request without bearer secret", "client", ClientIP(r), "path", r.URL.Path)
+				} else {
+					slog.Warn("rejected request with invalid bearer secret", "client", ClientIP(r), "path", r.URL.Path)
+				}
 				w.Header().Set("WWW-Authenticate", `Bearer realm="ocis-mcp-server"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
