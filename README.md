@@ -103,6 +103,7 @@ export OCIS_MCP_OIDC_ACCESS_TOKEN="<access-token>"
 | `OCIS_MCP_OAUTH_ISSUER` | oauth | Issuer URL of the OIDC provider oCIS trusts |
 | `OCIS_MCP_OAUTH_AUDIENCE` | oauth | OAuth client ID the MCP client signs in with; tokens for other clients are rejected |
 | `OCIS_MCP_PUBLIC_URL` | oauth | Public URL of the endpoint, e.g. `https://mcp.example.com/mcp` |
+| `OCIS_MCP_ADMIN_UI` | No | `true` enables the [admin dashboard](#admin-dashboard) at `/admin` (oauth mode only) |
 | `OCIS_MCP_OAUTH_SCOPES` | No | Scopes advertised to clients (default `openid profile email offline_access`) |
 | `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info` (default), `warn`, `error`. See [Logging](#logging) |
 
@@ -206,6 +207,29 @@ extracted with the Go standard library only. Headings, list items, table cells a
 boundaries are kept as plain-text structure; formatting and images are dropped. The result's
 `extracted_from` field names the format. Documents up to 20 MiB are read, and up to 100 KiB of
 text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not extracted.
+
+### Admin dashboard
+
+With `OCIS_MCP_ADMIN_UI=true` (oauth mode only) the server serves a read-only dashboard at
+`/admin` showing who is connected: users, the client each connection reported (e.g. `claude-ai`),
+sessions, and recent tool calls with outcome and duration. Tool arguments, file names and results
+are never recorded. Data is kept in memory for 24 hours and is lost on restart.
+
+Sign-in uses the same identity provider and client ID as the connector (authorization code flow
+with PKCE). After sign-in the server asks oCIS, **with the signed-in user's own token**, whether
+they hold the oCIS **Admin** role; anyone else is refused. A dashboard sign-in lasts one hour;
+the role is checked at each sign-in.
+
+Setup:
+
+1. Add `https://<your-mcp-host>/admin/callback` to the identity provider's redirect URIs for the
+   client in `OCIS_MCP_OAUTH_AUDIENCE` (the startup log prints the exact URI).
+2. Route `/admin` to the server in your reverse proxy (the bundled `docker-compose.yml` does).
+3. If you restrict `/mcp` to Anthropic's IP ranges at a firewall or CDN, exempt `/admin`, or
+   allow your own IP: admins open the dashboard from their browser.
+
+HTTP sessions idle for an hour are now closed (clients reconnect automatically), which also
+bounds the dashboard's "connected now" count.
 
 ### Logging
 
