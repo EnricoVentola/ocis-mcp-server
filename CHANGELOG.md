@@ -22,8 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected OAuth tokens and bearer secrets at warn with the reason, and oCIS API requests at
   debug level. Credentials, arguments and file contents are never logged.
 
+- **Admin dashboard** (`OCIS_MCP_ADMIN_UI=true`, oauth mode): read-only page at `/admin`
+  listing connected users, their clients, sessions and recent tool calls (no arguments or
+  results). Sign-in via the OAuth issuer with PKCE; access requires the oCIS Admin role, checked
+  against oCIS with the user's own token.
+
 ### Changed
 
+- HTTP sessions idle for one hour are closed (previously they were kept forever), and the HTTP
+  server now has a read-header timeout.
 - `OCIS_MCP_AUTH_MODE` now rejects unknown values instead of silently running without
   credentials.
 

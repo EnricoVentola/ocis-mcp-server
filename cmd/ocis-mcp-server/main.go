@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"github.com/owncloud/ocis-mcp-server/internal/admin"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
 	"github.com/owncloud/ocis-mcp-server/internal/config"
 	"github.com/owncloud/ocis-mcp-server/internal/middleware"
@@ -23,6 +24,10 @@ import (
 
 // version is set at build time via -ldflags "-X main.version=..."
 var version = "dev"
+
+// mcpSessionTimeout closes HTTP sessions idle for this long, so abandoned connector sessions
+// do not accumulate. Clients start a new session when theirs has expired.
+const mcpSessionTimeout = time.Hour
 
 func main() {
 	cfg, err := config.Load()
@@ -53,6 +58,12 @@ func main() {
 	tools.RegisterAll(server, ocisClient, cfg)
 	server.AddReceivingMiddleware(middleware.LogRequests(cfg.AppTokenUser))
 
+	var tracker *admin.Tracker
+	if cfg.AdminUI {
+		tracker = admin.NewTracker(mcpSessionTimeout)
+		server.AddReceivingMiddleware(tracker.Middleware())
+	}
+
 	slog.Info("starting ocis-mcp-server",
 		"version", version,
 		"transport", cfg.Transport,
@@ -70,7 +81,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "http":
-		runHTTP(ctx, server, cfg)
+		runHTTP(ctx, server, cfg, ocisClient, tracker)
 	}
 }
 
@@ -78,7 +89,7 @@ func main() {
 // from the issuer oCIS trusts (e.g. Authentik), which is verified and then forwarded to oCIS
 // so each tool call runs as that user. Clients discover the issuer through the RFC 9728
 // metadata document advertised in the 401 WWW-Authenticate challenge.
-func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cfg *config.Config) {
+func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cfg *config.Config) *oauth.Verifier {
 	verifier := oauth.NewVerifier(cfg.OAuthIssuer, cfg.OAuthAudience, cfg.NewHTTPClient())
 	server.AddReceivingMiddleware(oauth.ForwardToken())
 
@@ -115,17 +126,24 @@ func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cf
 		"client_id", cfg.OAuthAudience,
 		"resource", cfg.PublicURL,
 		"resource_metadata", cfg.ResourceMetadataURL())
+	return verifier
 }
 
-func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config) {
+func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config, ocisClient *client.Client, tracker *admin.Tracker) {
 	handler := mcp.NewStreamableHTTPHandler(
 		func(_ *http.Request) *mcp.Server { return server },
-		nil,
+		&mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout},
 	)
 
 	mux := http.NewServeMux()
 	if cfg.AuthMode == "oauth" {
-		mountOAuth(mux, server, handler, cfg)
+		verifier := mountOAuth(mux, server, handler, cfg)
+		if tracker != nil {
+			ui := admin.NewUI(verifier, ocisClient, tracker, cfg.NewHTTPClient(), cfg.PublicOrigin())
+			ui.Register(mux)
+			slog.Info("admin dashboard enabled: sign-in requires the oCIS Admin role",
+				"url", cfg.PublicOrigin()+"/admin", "redirect_uri", ui.RedirectURI())
+		}
 	} else {
 		// Authenticate every /mcp request with a bearer token (no-op when no secret is set;
 		// config validation forbids that on a non-loopback bind), then add security headers.
@@ -149,7 +167,7 @@ func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config) {
 			"addr", addr)
 	}
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		slog.Info("shutting down HTTP server")

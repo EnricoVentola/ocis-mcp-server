@@ -49,8 +49,8 @@ type Verifier struct {
 	http     *http.Client
 	now      func() time.Time
 
-	discoverMu  sync.Mutex
-	userinfoURL string
+	discoverMu sync.Mutex
+	endpoints  Endpoints // set once discovery succeeds
 
 	cacheMu sync.Mutex
 	cache   map[[32]byte]cacheEntry
@@ -230,46 +230,80 @@ func (v *Verifier) checkUserinfo(ctx context.Context, token string) error {
 	}
 }
 
-// userinfoEndpoint discovers (once) the issuer's userinfo endpoint via OIDC discovery.
-// A failed discovery is retried on the next request.
+// Endpoints are the issuer endpoints found by OIDC discovery.
+type Endpoints struct {
+	Authorization string
+	Token         string
+	Userinfo      string
+}
+
+// userinfoEndpoint returns the issuer's userinfo endpoint, discovering it if needed.
 func (v *Verifier) userinfoEndpoint(ctx context.Context) (string, error) {
+	e, err := v.Discover(ctx)
+	return e.Userinfo, err
+}
+
+// Discover returns the issuer's endpoints, running OIDC discovery once. A failed discovery
+// is retried on the next call.
+func (v *Verifier) Discover(ctx context.Context) (Endpoints, error) {
 	v.discoverMu.Lock()
 	defer v.discoverMu.Unlock()
-	if v.userinfoURL != "" {
-		return v.userinfoURL, nil
+	if v.endpoints.Userinfo != "" {
+		return v.endpoints, nil
 	}
+	e, err := v.discover(ctx)
+	if err != nil {
+		return Endpoints{}, err
+	}
+	v.endpoints = e
+	slog.Info("OAuth issuer discovered", "issuer", v.issuer, "userinfo_endpoint", e.Userinfo)
+	return e, nil
+}
+
+func (v *Verifier) discover(ctx context.Context) (Endpoints, error) {
+	fail := func(err error) (Endpoints, error) { return Endpoints{}, err }
 
 	url := strings.TrimRight(v.issuer, "/") + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := v.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("OIDC discovery: %w", err)
+		return fail(fmt.Errorf("OIDC discovery: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("OIDC discovery at %s returned HTTP %d", url, resp.StatusCode)
+		return fail(fmt.Errorf("OIDC discovery at %s returned HTTP %d", url, resp.StatusCode))
 	}
 	var doc struct {
-		Issuer           string `json:"issuer"`
-		UserinfoEndpoint string `json:"userinfo_endpoint"`
+		Issuer                string `json:"issuer"`
+		AuthorizationEndpoint string `json:"authorization_endpoint"`
+		TokenEndpoint         string `json:"token_endpoint"`
+		UserinfoEndpoint      string `json:"userinfo_endpoint"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
-		return "", fmt.Errorf("OIDC discovery: %w", err)
+		return fail(fmt.Errorf("OIDC discovery: %w", err))
 	}
 	if !sameIssuer(doc.Issuer, v.issuer) {
-		return "", fmt.Errorf("OIDC discovery: issuer %q does not match OCIS_MCP_OAUTH_ISSUER %q", doc.Issuer, v.issuer)
+		return fail(fmt.Errorf("OIDC discovery: issuer %q does not match OCIS_MCP_OAUTH_ISSUER %q", doc.Issuer, v.issuer))
 	}
 	if doc.UserinfoEndpoint == "" {
-		return "", errors.New("OIDC discovery: issuer advertises no userinfo_endpoint")
+		return fail(errors.New("OIDC discovery: issuer advertises no userinfo_endpoint"))
 	}
-	v.userinfoURL = doc.UserinfoEndpoint
-	slog.Info("OAuth issuer discovered", "issuer", doc.Issuer, "userinfo_endpoint", doc.UserinfoEndpoint)
-	return v.userinfoURL, nil
+	return Endpoints{
+		Authorization: doc.AuthorizationEndpoint,
+		Token:         doc.TokenEndpoint,
+		Userinfo:      doc.UserinfoEndpoint,
+	}, nil
 }
+
+// Issuer returns the configured issuer URL.
+func (v *Verifier) Issuer() string { return v.issuer }
+
+// Audience returns the OAuth client ID tokens must be issued to.
+func (v *Verifier) Audience() string { return v.audience }
 
 // ForwardToken is MCP server middleware that hands the caller's verified access token to the
 // oCIS client for the duration of each request, so tools and resources run as that caller.
