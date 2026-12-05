@@ -1,0 +1,80 @@
+# oCIS MCP Server as a remote MCP endpoint behind Traefik v3 (e.g. a Portainer stack).
+#
+# claude.ai custom connectors call this from Anthropic's cloud, so it must be reachable
+# over public HTTPS. Traefik terminates TLS; the container publishes no ports itself.
+#
+# Portainer: Stacks > Add stack > paste this file (or point "Repository" at it), then set
+# the variables below under "Environment variables" (or load .env.example, filled in).
+# Variables marked ":?" are required: the deploy fails with a clear message if one is unset.
+#
+# Connector in claude.ai: URL  https://${MCP_DOMAIN}/mcp
+#                         Auth API key -> Authorization: Bearer, value = OCIS_MCP_HTTP_SECRET
+
+services:
+  ocis-mcp:
+    image: owncloud/ocis-mcp-server:${OCIS_MCP_IMAGE_TAG:-1.1.0}
+    container_name: ocis-mcp
+    restart: unless-stopped
+
+    environment:
+      # --- oCIS connection (MCP server -> oCIS) ---
+      OCIS_MCP_OCIS_URL: ${OCIS_MCP_OCIS_URL:?set OCIS_MCP_OCIS_URL, e.g. https://cloud.example.com}
+      OCIS_MCP_AUTH_MODE: app-token
+      OCIS_MCP_APP_TOKEN_USER: ${OCIS_MCP_APP_TOKEN_USER:?set OCIS_MCP_APP_TOKEN_USER (the oCIS user that created the app token)}
+      OCIS_MCP_APP_TOKEN_VALUE: ${OCIS_MCP_APP_TOKEN_VALUE:?set OCIS_MCP_APP_TOKEN_VALUE}
+
+      # --- MCP endpoint (claude.ai -> MCP server) ---
+      OCIS_MCP_TRANSPORT: http
+      # 0.0.0.0 inside the container only; nothing is published on the host.
+      OCIS_MCP_HTTP_ADDR: 0.0.0.0:8090
+      # Separate random secret, NOT the app token. Generate: openssl rand -hex 32
+      OCIS_MCP_HTTP_SECRET: ${OCIS_MCP_HTTP_SECRET:?set OCIS_MCP_HTTP_SECRET (openssl rand -hex 32)}
+
+      OCIS_MCP_LOG_LEVEL: ${OCIS_MCP_LOG_LEVEL:-info}
+      OCIS_MCP_HTTP_TIMEOUT: ${OCIS_MCP_HTTP_TIMEOUT:-30s}
+
+    networks:
+      - proxy
+
+    # Hardening: the binary needs no writable filesystem, extra privileges or capabilities.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    pids_limit: 100
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-proxy}
+
+      # Route only /mcp on the dedicated host; everything else on it gets a 404 from Traefik.
+      traefik.http.routers.ocis-mcp.rule: Host(`${MCP_DOMAIN:?set MCP_DOMAIN, e.g. mcp.example.com}`) && PathPrefix(`/mcp`)
+      traefik.http.routers.ocis-mcp.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.ocis-mcp.tls: "true"
+      traefik.http.routers.ocis-mcp.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.ocis-mcp.middlewares: ocis-mcp-allowlist,ocis-mcp-ratelimit
+      traefik.http.services.ocis-mcp.loadbalancer.server.port: "8090"
+
+      # Only Anthropic's published outbound ranges (where claude.ai connectors call from):
+      # https://platform.claude.com/docs/en/api/ip-addresses -- re-check that page from time to time.
+      # Add your own IP (comma-separated) to test with curl or Claude Code from home.
+      # Traefik v2: replace "ipallowlist" with "ipwhitelist".
+      traefik.http.middlewares.ocis-mcp-allowlist.ipallowlist.sourcerange: ${MCP_IP_ALLOWLIST:-160.79.104.0/21,153.61.208.0/20}
+
+      # Generous limits: a busy session issues bursts of tool calls.
+      traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.average: "20"
+      traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.burst: "60"
+
+networks:
+  proxy:
+    # The existing network your Traefik container is attached to.
+    name: ${TRAEFIK_NETWORK:-proxy}
+    external: true

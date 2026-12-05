@@ -127,6 +127,16 @@ not be reachable by untrusted callers.
   starts failing with an authentication error from oCIS until the process is restarted with a
   fresh credential. Factor the resulting downtime into how short you make the app token's TTL.
 
+### Remote deployment for claude.ai (Traefik / Portainer)
+
+[`docker-compose.yml`](docker-compose.yml) runs the HTTP transport behind an existing Traefik v3
+reverse proxy, for example as a Portainer stack. Fill in [`.env.example`](.env.example) (or
+set the same variables in Portainer), deploy, then add a custom connector in claude.ai with
+URL `https://<MCP_DOMAIN>/mcp` and API key auth (`Authorization: Bearer`) set to
+`OCIS_MCP_HTTP_SECRET`. The stack publishes no host ports, routes only `/mcp`, and allows only
+[Anthropic's outbound IP ranges](https://platform.claude.com/docs/en/api/ip-addresses) by
+default. Use a dedicated non-admin oCIS user for the app token.
+
 ### MCP Resources and Prompts
 
 5 read-only resources (`ocis://capabilities`, `ocis://version`, `ocis://sharing-roles`, `ocis://drive-types`, `ocis://auth-mode`) and 4 guided workflow prompts (`ocis_onboard_user`, `ocis_migrate_files`, `ocis_audit_space`, `ocis_share_report`).
