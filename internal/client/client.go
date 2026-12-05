@@ -74,10 +74,15 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("preparing HTTP request: %w", err)
 		}
 
+		start := time.Now()
 		resp, err := c.http.Do(attemptReq)
 		if err != nil {
+			slog.Debug("oCIS request failed", "method", req.Method, "path", req.URL.Path, "error", err)
 			return nil, fmt.Errorf("HTTP request failed: %w", err)
 		}
+		// Path only: queries can carry search terms, and headers carry credentials.
+		slog.Debug("oCIS request", "method", req.Method, "path", req.URL.Path,
+			"status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds())
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			_ = resp.Body.Close()
@@ -116,8 +121,29 @@ func (c *Client) DoJSON(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// bearerTokenKey is the context key for a per-request oCIS access token.
+type bearerTokenKey struct{}
+
+// WithBearerToken returns a context carrying the caller's own access token. In "oauth" auth
+// mode, every oCIS request made with that context is authenticated as that caller.
+func WithBearerToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, bearerTokenKey{}, token)
+}
+
+// BearerTokenFromContext returns the token stored by WithBearerToken, or "".
+func BearerTokenFromContext(ctx context.Context) string {
+	tok, _ := ctx.Value(bearerTokenKey{}).(string)
+	return tok
+}
+
 func (c *Client) applyAuth(req *http.Request) {
 	switch c.cfg.AuthMode {
+	case "oauth":
+		// Per-user: forward only the caller's own token. Without one, send no credentials
+		// at all, so oCIS rejects the request (fail closed, never a shared identity).
+		if tok := BearerTokenFromContext(req.Context()); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	case "app-token":
 		req.SetBasicAuth(c.cfg.AppTokenUser, c.cfg.AppTokenValue)
 	case "oidc":

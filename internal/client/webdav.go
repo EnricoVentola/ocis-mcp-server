@@ -208,22 +208,32 @@ func Upload(ctx context.Context, c *Client, path string, content io.Reader, cont
 	return nil
 }
 
-// Download retrieves file content from the given path.
+// Download retrieves up to 1 MiB of file content from the given path.
 func Download(ctx context.Context, c *Client, path string) ([]byte, string, error) {
+	data, ct, _, err := DownloadMax(ctx, c, path, 1<<20)
+	return data, ct, err
+}
+
+// DownloadMax retrieves up to max bytes of file content from the given path. truncated
+// reports whether the file was longer than max (data then holds only the first max bytes).
+func DownloadMax(ctx context.Context, c *Client, path string, max int64) (data []byte, contentType string, truncated bool, err error) {
 	req, err := c.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		return nil, "", errorFromResponse(resp)
+		return nil, "", false, errorFromResponse(resp)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1MB limit
-	return data, resp.Header.Get("Content-Type"), err
+	data, err = io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if int64(len(data)) > max {
+		data, truncated = data[:max], true
+	}
+	return data, resp.Header.Get("Content-Type"), truncated, err
 }
 
 // Move performs a WebDAV MOVE operation.

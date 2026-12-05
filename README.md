@@ -80,6 +80,10 @@ export OCIS_MCP_APP_TOKEN_USER="admin"
 export OCIS_MCP_APP_TOKEN_VALUE="<token>"
 ```
 
+**Per-user OAuth (HTTP transport):** each caller signs in at your identity provider (e.g.
+Authentik) and acts as themselves in oCIS. See
+[Per-user sign-in with Authentik](#per-user-sign-in-with-authentik-oauth).
+
 **OIDC (alternative):**
 
 ```bash
@@ -95,7 +99,12 @@ export OCIS_MCP_OIDC_ACCESS_TOKEN="<access-token>"
 | `OCIS_MCP_TRANSPORT` | No | `stdio` (default) or `http` |
 | `OCIS_MCP_HTTP_ADDR` | No | Listen address for HTTP transport (default `127.0.0.1:8090`) |
 | `OCIS_MCP_HTTP_SECRET` | No* | Shared secret required as `Authorization: Bearer <secret>` on `/mcp`. *Required when the HTTP transport binds a non-loopback address. |
-| `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info`, `warn`, `error` |
+| `OCIS_MCP_AUTH_MODE` | No | `app-token`, `oidc` or `oauth` (default: detected from the credentials set) |
+| `OCIS_MCP_OAUTH_ISSUER` | oauth | Issuer URL of the OIDC provider oCIS trusts |
+| `OCIS_MCP_OAUTH_AUDIENCE` | oauth | OAuth client ID the MCP client signs in with; tokens for other clients are rejected |
+| `OCIS_MCP_PUBLIC_URL` | oauth | Public URL of the endpoint, e.g. `https://mcp.example.com/mcp` |
+| `OCIS_MCP_OAUTH_SCOPES` | No | Scopes advertised to clients (default `openid profile email offline_access`) |
+| `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info` (default), `warn`, `error`. See [Logging](#logging) |
 
 ### Securing the HTTP transport
 
@@ -126,6 +135,86 @@ not be reachable by untrusted callers.
   read once at startup; there is no hot-reload. If it expires or is revoked, every tool call
   starts failing with an authentication error from oCIS until the process is restarted with a
   fresh credential. Factor the resulting downtime into how short you make the app token's TTL.
+
+### Remote deployment for claude.ai (Traefik / Portainer)
+
+[`docker-compose.yml`](docker-compose.yml) runs the HTTP transport behind an existing Traefik v3
+reverse proxy, for example as a Portainer stack. Fill in [`.env.example`](.env.example) (or
+set the same variables in Portainer), deploy, then add a custom connector in claude.ai with
+URL `https://<MCP_DOMAIN>/mcp` and API key auth (`Authorization: Bearer`) set to
+`OCIS_MCP_HTTP_SECRET`. The stack publishes no host ports, routes only `/mcp`, and allows only
+[Anthropic's outbound IP ranges](https://platform.claude.com/docs/en/api/ip-addresses) by
+default. Use a dedicated non-admin oCIS user for the app token.
+
+### Per-user sign-in with Authentik (OAuth)
+
+With `OCIS_MCP_AUTH_MODE=oauth` the server holds no oCIS credential. Each person who adds the
+connector signs in at the identity provider oCIS already uses, and every tool call runs in oCIS
+as that person, with their permissions. To run [`docker-compose.yml`](docker-compose.yml) this
+way, switch its environment to the oauth variables below, build the image from this repository
+(OAuth mode is not in a published image yet) and route `/.well-known/oauth-protected-resource`
+as well as `/mcp`.
+
+How it works: `/mcp` answers unauthenticated requests with `401` and a `WWW-Authenticate`
+header pointing at `/.well-known/oauth-protected-resource/mcp` ([RFC 9728](https://datatracker.ietf.org/doc/rfc9728)),
+which names your Authentik issuer. The client signs the user in there and sends the access
+token on every request. The server accepts a token only if it is a JWT from that issuer,
+issued to `OCIS_MCP_OAUTH_AUDIENCE`, not expired, and accepted by the issuer's userinfo
+endpoint (re-checked at least every 60 seconds, so revocation takes effect quickly). It then
+forwards the token to oCIS, which applies the user's own permissions.
+
+**1. Authentik.** oCIS only accepts tokens from its own issuer: a separate Authentik provider
+has a different issuer and signing key, so oCIS would reject its tokens. Use the OAuth2/OpenID
+provider oCIS's web client already signs in with (Applications > Providers):
+
+- Copy its **OpenID Configuration Issuer** (ends in `/application/o/<slug>/`, the same value as
+  oCIS's `OCIS_OIDC_ISSUER`) to `OCIS_MCP_OAUTH_ISSUER`, and its **Client ID** to
+  `OCIS_MCP_OAUTH_AUDIENCE`.
+- Add claude.ai's OAuth callback URL to its **Redirect URIs**. claude.ai shows the URL when you
+  add the connector; at the time of writing it is `https://claude.ai/api/mcp/auth_callback`.
+- Keep the `openid`, `profile`, `email` and `offline_access` scope mappings selected
+  (`offline_access` lets claude.ai refresh tokens instead of asking users to sign in again).
+- claude.ai exchanges the sign-in code from Anthropic's servers, so Authentik's token endpoint
+  must be reachable from the internet (it already is if oCIS's desktop and mobile apps work
+  remotely).
+
+**2. Server.** Set `OCIS_MCP_AUTH_MODE=oauth`, `OCIS_MCP_TRANSPORT=http`,
+`OCIS_MCP_OAUTH_ISSUER`, `OCIS_MCP_OAUTH_AUDIENCE` and `OCIS_MCP_PUBLIC_URL`. Leave
+`OCIS_MCP_HTTP_SECRET` and the app-token / OIDC token variables unset: the server refuses to
+start if a shared credential is configured in this mode. Your reverse proxy must route both
+`/mcp` and `/.well-known/oauth-protected-resource` to the server.
+
+**3. claude.ai.** Add a custom connector with URL `OCIS_MCP_PUBLIC_URL`, choose OAuth with your
+own client, and enter the client ID (plus the client secret only if the Authentik provider is
+confidential). Authentik does not offer dynamic client registration, so automatic registration
+will not work.
+
+Security notes:
+
+- The server forwards each caller's token to oCIS (and only to `OCIS_MCP_OCIS_URL`). The MCP
+  authorization spec prefers tokens issued for the MCP server itself and exchanged for an
+  upstream token; Authentik offers no such exchange here, so the audience check above is what
+  stops tokens issued to other applications from being used.
+- Anyone who can sign in at Authentik and use oCIS can use the connector with their own
+  permissions. Restrict access with an Authentik policy on the application if needed.
+
+### Reading office documents
+
+`ocis_download_file` and `ocis_find_and_download` return the text of Word, Excel and PowerPoint
+files (`.docx`, `.xlsx`, `.pptx`) and their OpenDocument equivalents (`.odt`, `.ods`, `.odp`),
+extracted with the Go standard library only. Headings, list items, table cells and sheet or slide
+boundaries are kept as plain-text structure; formatting and images are dropped. The result's
+`extracted_from` field names the format. Documents up to 20 MiB are read, and up to 100 KiB of
+text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not extracted.
+
+### Logging
+
+Logs go to stderr in logfmt. Tokens, secrets, tool arguments and file contents are never logged.
+
+| Level | What is logged |
+|---|---|
+| `info` | Each tool call: tool name, user, duration. Failed calls and rejected OAuth tokens (with the reason) at `warn` |
+| `debug` | Also every other MCP request, each oCIS API request (method, path, status, duration) and OAuth token verification |
 
 ### MCP Resources and Prompts
 

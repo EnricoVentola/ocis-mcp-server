@@ -17,7 +17,9 @@ type Config struct {
 	// oCIS connection
 	OcisURL string // OCIS_MCP_OCIS_URL
 
-	// Authentication mode: "app-token" or "oidc" (default: auto-detect)
+	// Authentication mode: "app-token", "oidc" or "oauth" (default: auto-detect).
+	// "oauth" is per-user: each HTTP caller signs in at the OAuth issuer (e.g. Authentik) and
+	// its own access token is forwarded to oCIS, so no shared oCIS credential is configured.
 	AuthMode string // OCIS_MCP_AUTH_MODE
 
 	// App Token auth (preferred for MCP)
@@ -41,6 +43,20 @@ type Config struct {
 	// HTTP transport's /mcp endpoint. When empty, the endpoint is unauthenticated and may
 	// only be bound to a loopback address (enforced in validate).
 	HTTPSecret string // OCIS_MCP_HTTP_SECRET
+
+	// Per-user OAuth (AuthMode "oauth", HTTP transport only).
+	//
+	// OAuthIssuer is the issuer URL of the OIDC provider that oCIS trusts (for Authentik, the
+	// provider's "OpenID Configuration Issuer", e.g. https://auth.example.com/application/o/ocis/).
+	OAuthIssuer string // OCIS_MCP_OAUTH_ISSUER
+	// OAuthAudience is the OAuth client ID the MCP client (e.g. claude.ai) signs in with. Access
+	// tokens whose aud/azp claim does not name this client are rejected.
+	OAuthAudience string // OCIS_MCP_OAUTH_AUDIENCE
+	// PublicURL is the externally reachable URL of the /mcp endpoint, e.g.
+	// https://mcp.example.com/mcp. It is advertised in the OAuth protected resource metadata.
+	PublicURL string // OCIS_MCP_PUBLIC_URL
+	// OAuthScopes are the scopes advertised to clients (space-separated in the env var).
+	OAuthScopes []string // OCIS_MCP_OAUTH_SCOPES (default: "openid profile email offline_access")
 
 	// Logging
 	LogLevel string // OCIS_MCP_LOG_LEVEL (default: "info")
@@ -66,6 +82,10 @@ func Load() (*Config, error) {
 		Transport:            os.Getenv("OCIS_MCP_TRANSPORT"),
 		HTTPAddr:             os.Getenv("OCIS_MCP_HTTP_ADDR"),
 		HTTPSecret:           os.Getenv("OCIS_MCP_HTTP_SECRET"),
+		OAuthIssuer:          os.Getenv("OCIS_MCP_OAUTH_ISSUER"),
+		OAuthAudience:        os.Getenv("OCIS_MCP_OAUTH_AUDIENCE"),
+		PublicURL:            os.Getenv("OCIS_MCP_PUBLIC_URL"),
+		OAuthScopes:          strings.Fields(os.Getenv("OCIS_MCP_OAUTH_SCOPES")),
 		LogLevel:             os.Getenv("OCIS_MCP_LOG_LEVEL"),
 		Insecure:             envBool("OCIS_MCP_INSECURE"),
 		TLSSkipVerify:        envBool("OCIS_MCP_TLS_SKIP_VERIFY"),
@@ -80,6 +100,9 @@ func Load() (*Config, error) {
 	}
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "info"
+	}
+	if len(cfg.OAuthScopes) == 0 {
+		cfg.OAuthScopes = []string{"openid", "profile", "email", "offline_access"}
 	}
 
 	timeout := os.Getenv("OCIS_MCP_HTTP_TIMEOUT")
@@ -123,10 +146,21 @@ func (c *Config) validate() error {
 		return fmt.Errorf("OCIS_MCP_TRANSPORT must be 'stdio' or 'http', got %q", c.Transport)
 	}
 
+	switch c.AuthMode {
+	case "", "app-token", "oidc":
+	case "oauth":
+		if err := c.validateOAuth(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("OCIS_MCP_AUTH_MODE must be 'app-token', 'oidc' or 'oauth', got %q", c.AuthMode)
+	}
+
 	// The HTTP transport invokes oCIS tools with the server's configured (often admin)
 	// credential. Without an authentication secret, anyone who can reach the listener can
 	// drive every tool. Refuse to start on a non-loopback bind unless a secret is set.
-	if c.Transport == "http" && c.HTTPSecret == "" && !isLoopbackHost(c.HTTPAddr) {
+	// In oauth mode every request must carry a user's access token instead.
+	if c.Transport == "http" && c.HTTPSecret == "" && c.AuthMode != "oauth" && !isLoopbackHost(c.HTTPAddr) {
 		return fmt.Errorf(
 			"OCIS_MCP_TRANSPORT=http is bound to non-loopback address %q with no authentication: "+
 				"set OCIS_MCP_HTTP_SECRET to require an 'Authorization: Bearer' token, or bind to a "+
@@ -141,6 +175,61 @@ func (c *Config) validate() error {
 	}
 
 	return nil
+}
+
+// validateOAuth checks the settings for per-user OAuth mode.
+func (c *Config) validateOAuth() error {
+	if c.Transport != "http" {
+		return fmt.Errorf("OCIS_MCP_AUTH_MODE=oauth requires OCIS_MCP_TRANSPORT=http")
+	}
+	if c.HTTPSecret != "" {
+		return fmt.Errorf("OCIS_MCP_HTTP_SECRET cannot be combined with OCIS_MCP_AUTH_MODE=oauth: " +
+			"callers authenticate with their own OAuth access token; unset OCIS_MCP_HTTP_SECRET")
+	}
+	if c.AppTokenValue != "" || c.OidcAccessToken != "" {
+		return fmt.Errorf("OCIS_MCP_AUTH_MODE=oauth must not be combined with a shared oCIS credential: " +
+			"unset OCIS_MCP_APP_TOKEN_VALUE and OCIS_MCP_OIDC_ACCESS_TOKEN")
+	}
+	if c.OAuthAudience == "" {
+		return fmt.Errorf("OCIS_MCP_AUTH_MODE=oauth requires OCIS_MCP_OAUTH_AUDIENCE (the OAuth client ID the MCP client signs in with)")
+	}
+	for _, v := range []struct{ name, val string }{
+		{"OCIS_MCP_OAUTH_ISSUER", c.OAuthIssuer},
+		{"OCIS_MCP_PUBLIC_URL", c.PublicURL},
+	} {
+		if v.val == "" {
+			return fmt.Errorf("OCIS_MCP_AUTH_MODE=oauth requires %s", v.name)
+		}
+		u, err := url.Parse(v.val)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("invalid %s %q", v.name, v.val)
+		}
+		if u.Scheme != "https" && !(u.Scheme == "http" && c.Insecure) {
+			return fmt.Errorf("%s must use https (set OCIS_MCP_INSECURE=true to allow http, dev only), got %q", v.name, v.val)
+		}
+	}
+	return nil
+}
+
+// ResourceMetadataURL returns the RFC 9728 protected resource metadata URL for PublicURL:
+// the well-known path inserted between the host and the resource path.
+func (c *Config) ResourceMetadataURL() string {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/.well-known/oauth-protected-resource" + strings.TrimRight(u.Path, "/")
+	u.RawQuery, u.Fragment = "", ""
+	return u.String()
+}
+
+// ResourceMetadataPath returns the path part of ResourceMetadataURL, for routing.
+func (c *Config) ResourceMetadataPath() string {
+	u, err := url.Parse(c.ResourceMetadataURL())
+	if err != nil {
+		return ""
+	}
+	return u.Path
 }
 
 func selectAuthMode(cfg *Config) string {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
@@ -57,6 +56,9 @@ type DownloadFileOutput struct {
 	ContentType string `json:"content_type"`
 	Size        int    `json:"size"`
 	Truncated   bool   `json:"truncated"`
+	// ExtractedFrom names the document format (docx, xlsx, pptx, odt, ods, odp) when Content
+	// is text extracted from an office document rather than the file's raw bytes.
+	ExtractedFrom string `json:"extracted_from,omitempty"`
 }
 
 type MoveFileInput struct {
@@ -154,7 +156,7 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_download_file",
-		Description: "Download file content from a space. Returns text content for text files, or metadata for binary files.",
+		Description: "Download file content from a space. Returns the content of text files, the extracted text of office documents (docx, xlsx, pptx, odt, ods, odp), or metadata for other binary files.",
 		Annotations: readOnlyAnnotations(),
 	}, handleDownloadFile(c))
 
@@ -321,28 +323,18 @@ func handleDownloadFile(c *client.Client) mcp.ToolHandlerFor[DownloadFileInput, 
 		if err := client.ValidatePath(input.Path); err != nil {
 			return nil, DownloadFileOutput{}, err
 		}
-		data, ct, err := client.Download(ctx, c, davPath(input.SpaceID, input.Path))
+		data, ct, tooBig, err := client.DownloadMax(ctx, c, davPath(input.SpaceID, input.Path), maxDocumentBytes)
 		if err != nil {
 			return nil, DownloadFileOutput{}, err
 		}
-
-		const maxText = 100 * 1024 // 100KB
-		out := DownloadFileOutput{
-			ContentType: ct,
-			Size:        len(data),
-		}
-
-		if utf8.Valid(data) && isTextContentType(ct) {
-			if len(data) > maxText {
-				out.Content = string(data[:maxText])
-				out.Truncated = true
-			} else {
-				out.Content = string(data)
-			}
-		} else {
-			out.Content = fmt.Sprintf("[Binary file, %d bytes, type: %s]", len(data), ct)
-		}
-		return nil, out, nil
+		r := renderContent(data, ct, input.Path, tooBig)
+		return nil, DownloadFileOutput{
+			Content:       r.content,
+			ContentType:   ct,
+			Size:          len(data),
+			Truncated:     r.truncated,
+			ExtractedFrom: r.extractedFrom,
+		}, nil
 	}
 }
 

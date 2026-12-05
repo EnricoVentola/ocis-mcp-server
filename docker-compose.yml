@@ -1,0 +1,62 @@
+services:
+  ocis-mcp:
+  #temp while we experiment
+    build:
+      context: https://github.com/enricoventola/ocis-mcp-server.git#claude/upbeat-hamilton-gtqeax
+    image: ocis-mcp-server:oauth-local
+    pull_policy: build
+    container_name: ocis-mcp
+    restart: unless-stopped
+    
+    environment:
+      OCIS_MCP_OCIS_URL: ${OCIS_MCP_OCIS_URL:?set OCIS_MCP_OCIS_URL, e.g. https://cloud.example.com}
+      OCIS_MCP_AUTH_MODE: oauth
+      OCIS_MCP_OAUTH_ISSUER: ${OCIS_MCP_OAUTH_ISSUER:?set OCIS_MCP_OAUTH_ISSUER}
+      OCIS_MCP_OAUTH_AUDIENCE: ${OCIS_MCP_OAUTH_AUDIENCE:?set OCIS_MCP_OAUTH_AUDIENCE}
+      OCIS_MCP_PUBLIC_URL: https://${MCP_DOMAIN}/mcp
+      
+      # --- MCP endpoint (claude.ai -> MCP server) ---
+      OCIS_MCP_TRANSPORT: http
+      OCIS_MCP_HTTP_ADDR: 0.0.0.0:8090
+      OCIS_MCP_LOG_LEVEL: ${OCIS_MCP_LOG_LEVEL:-info}
+      OCIS_MCP_HTTP_TIMEOUT: ${OCIS_MCP_HTTP_TIMEOUT:-30s}
+
+    # Hardening: the binary needs no writable filesystem, extra privileges or capabilities.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 256m
+    pids_limit: 100
+    dns:
+      - 10.255.255.2
+      
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK}
+      traefik.http.routers.ocis-mcp.rule: Host(`${MCP_DOMAIN:?set MCP_DOMAIN}`) && (PathPrefix(`/mcp`) || PathPrefix(`/.well-known/oauth-protected-resource`))
+      traefik.http.routers.ocis-mcp.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.services.ocis-mcp.loadbalancer.server.port: "8090"
+      traefik.http.routers.ocis-mcp.middlewares: ocis-mcp-allowlist,ocis-mcp-ratelimit
+
+      # Only Anthropic's published outbound ranges (where claude.ai connectors call from):
+      # https://platform.claude.com/docs/en/api/ip-addresses -- re-check that page from time to time.
+      # Behind Cloudflare's proxy (orange cloud) or a Cloudflare Tunnel, Traefik sees
+      # Cloudflare's IPs, not Anthropic's: set MCP_IP_ALLOWLIST=0.0.0.0/0,::/0 (an empty
+      # value falls back to the default below).
+      traefik.http.middlewares.ocis-mcp-allowlist.ipallowlist.sourcerange: ${MCP_IP_ALLOWLIST:-160.79.104.0/21,153.61.208.0/20}
+      # Generous limits: a busy session issues bursts of tool calls.
+      traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.average: "20"
+      traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.burst: "60"
+
+networks:
+  default:
+    name: bridge-net
+    external: true

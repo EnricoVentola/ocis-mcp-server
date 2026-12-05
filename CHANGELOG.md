@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Per-user OAuth on the HTTP transport** (`OCIS_MCP_AUTH_MODE=oauth`). The server acts as
+  an OAuth protected resource (RFC 9728) for the OIDC provider oCIS trusts, such as Authentik.
+  Callers sign in there; each access token is checked (issuer, audience, expiry, and the
+  issuer's userinfo endpoint) and forwarded to oCIS, so tools run as the signed-in user and
+  no shared oCIS credential is configured. Uses only the existing go-sdk dependency.
+- `docker-compose.yml` stack for Traefik / Portainer, with `.env.example`.
+- **Office document text extraction.** `ocis_download_file` and `ocis_find_and_download`
+  return the text of `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods` and `.odp` files instead of
+  "binary file" metadata, using only the standard library (new `internal/docextract`).
+- **Request logging.** Tool calls are logged at info level (tool, user, duration, outcome),
+  rejected OAuth tokens and bearer secrets at warn with the reason, and oCIS API requests at
+  debug level. Credentials, arguments and file contents are never logged.
+
+### Changed
+
+- `OCIS_MCP_AUTH_MODE` now rejects unknown values instead of silently running without
+  credentials.
+
+### Fixed
+
+- **Space-scoped search returned results from every space.** oCIS ignores the REPORT path
+  when searching, so `space_id` on `ocis_search`, `ocis_search_by_tag` and
+  `ocis_find_and_download` now adds a KQL `scope:` term, as the web UI does.
+- `ocis_find_and_download` now uses the same substring pattern matching as `ocis_search`.
+- Downloads were silently cut at 1 MiB, which also corrupted larger office documents; files
+  are now read up to 20 MiB and truncation is reported.
+
 ## [1.1.0] - 2026-07-14
 
 ### Added

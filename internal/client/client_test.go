@@ -380,3 +380,45 @@ func TestDoJSONPreservesExistingAcceptHeader(t *testing.T) {
 		t.Errorf("Accept = %q, want text/xml", gotAccept)
 	}
 }
+
+func TestOAuthModeForwardsCallerToken(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := newTestConfig(srv.URL)
+	cfg.AuthMode = "oauth"
+	cfg.AppTokenUser, cfg.AppTokenValue = "", ""
+	c := New(cfg)
+
+	// With a caller token: forwarded as-is.
+	req, err := c.NewRequest(WithBearerToken(context.Background(), "user-tok"), http.MethodGet, "/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if gotAuth != "Bearer user-tok" {
+		t.Errorf("Authorization = %q, want Bearer user-tok", gotAuth)
+	}
+
+	// Without one: no credentials at all (fail closed).
+	req, err = c.NewRequest(context.Background(), http.MethodGet, "/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if gotAuth != "" {
+		t.Errorf("Authorization without caller token = %q, want empty", gotAuth)
+	}
+}

@@ -46,11 +46,12 @@ type FindAndDownloadInput struct {
 }
 
 type FindAndDownloadOutput struct {
-	FileName    string `json:"file_name"`
-	Content     string `json:"content"`
-	ContentType string `json:"content_type"`
-	Size        int    `json:"size"`
-	Truncated   bool   `json:"truncated"`
+	FileName      string `json:"file_name"`
+	Content       string `json:"content"`
+	ContentType   string `json:"content_type"`
+	Size          int    `json:"size"`
+	Truncated     bool   `json:"truncated"`
+	ExtractedFrom string `json:"extracted_from,omitempty"`
 }
 
 type ShareWithLinkInput struct {
@@ -216,12 +217,11 @@ func handleCreateProjectSpace(c *client.Client) mcp.ToolHandlerFor[CreateProject
 
 func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadInput, FindAndDownloadOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, input FindAndDownloadInput) (*mcp.CallToolResult, FindAndDownloadOutput, error) {
-		// Step 1: Search
-		searchPath := "/dav/spaces/"
-		if input.SpaceID != "" {
-			searchPath = fmt.Sprintf("/dav/spaces/%s/", input.SpaceID)
+		if err := client.ValidateID("pattern", input.Pattern); err != nil {
+			return nil, FindAndDownloadOutput{}, fmt.Errorf("pattern is required")
 		}
-		ms, err := client.SearchReport(ctx, c, searchPath, input.Pattern, 1, 0)
+		// Step 1: Search (same pattern and scope handling as ocis_search)
+		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), scopedPattern(wrapSearchPattern(input.Pattern), input.SpaceID), 1, 0)
 		if err != nil {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("search step failed: %w", err)
 		}
@@ -231,29 +231,21 @@ func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadI
 
 		// Step 2: Download the first match
 		href := ms.Responses[0].Href
-		data, ct, err := client.Download(ctx, c, href)
+		data, ct, tooBig, err := client.DownloadMax(ctx, c, href, maxDocumentBytes)
 		if err != nil {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("download step failed: %w", err)
 		}
 
 		fi := ms.Responses[0].ToFileInfo()
-		out := FindAndDownloadOutput{
-			FileName:    fi.Name,
-			ContentType: ct,
-			Size:        len(data),
-		}
-
-		const maxText = 100 * 1024
-		if isTextContentType(ct) && len(data) <= maxText {
-			out.Content = string(data)
-		} else if isTextContentType(ct) {
-			out.Content = string(data[:maxText])
-			out.Truncated = true
-		} else {
-			out.Content = fmt.Sprintf("[Binary file, %d bytes, type: %s]", len(data), ct)
-		}
-
-		return nil, out, nil
+		r := renderContent(data, ct, fi.Name, tooBig)
+		return nil, FindAndDownloadOutput{
+			FileName:      fi.Name,
+			Content:       r.content,
+			ContentType:   ct,
+			Size:          len(data),
+			Truncated:     r.truncated,
+			ExtractedFrom: r.extractedFrom,
+		}, nil
 	}
 }
 
