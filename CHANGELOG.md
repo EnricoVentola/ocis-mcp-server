@@ -14,8 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Callers sign in there; each access token is checked (issuer, audience, expiry, and the
   issuer's userinfo endpoint) and forwarded to oCIS, so tools run as the signed-in user and
   no shared oCIS credential is configured. Uses only the existing go-sdk dependency.
-- `docker-compose.yml` (shared app token) and `docker-compose.authentik.yml` (per-user
-  sign-in) stacks for Traefik / Portainer, with `.env.example`.
+- `docker-compose.yml` stack for Traefik / Portainer, with `.env.example`.
 
 ### Changed
 

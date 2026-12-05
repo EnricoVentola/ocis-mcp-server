@@ -150,8 +150,10 @@ default. Use a dedicated non-admin oCIS user for the app token.
 
 With `OCIS_MCP_AUTH_MODE=oauth` the server holds no oCIS credential. Each person who adds the
 connector signs in at the identity provider oCIS already uses, and every tool call runs in oCIS
-as that person, with their permissions. [`docker-compose.authentik.yml`](docker-compose.authentik.yml)
-is a ready stack for Traefik / Portainer.
+as that person, with their permissions. To run [`docker-compose.yml`](docker-compose.yml) this
+way, switch its environment to the oauth variables below, build the image from this repository
+(OAuth mode is not in a published image yet) and route `/.well-known/oauth-protected-resource`
+as well as `/mcp`.
 
 How it works: `/mcp` answers unauthenticated requests with `401` and a `WWW-Authenticate`
 header pointing at `/.well-known/oauth-protected-resource/mcp` ([RFC 9728](https://datatracker.ietf.org/doc/rfc9728)),
