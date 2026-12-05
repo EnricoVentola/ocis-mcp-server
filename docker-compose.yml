@@ -44,6 +44,9 @@ services:
 
       # Only Anthropic's published outbound ranges (where claude.ai connectors call from):
       # https://platform.claude.com/docs/en/api/ip-addresses -- re-check that page from time to time.
+      # Behind Cloudflare's proxy (orange cloud) or a Cloudflare Tunnel, Traefik sees
+      # Cloudflare's IPs, not Anthropic's: set MCP_IP_ALLOWLIST=0.0.0.0/0,::/0 (an empty
+      # value falls back to the default below).
       traefik.http.middlewares.ocis-mcp-allowlist.ipallowlist.sourcerange: ${MCP_IP_ALLOWLIST:-160.79.104.0/21,153.61.208.0/20}
       # Generous limits: a busy session issues bursts of tool calls.
       traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.average: "20"
