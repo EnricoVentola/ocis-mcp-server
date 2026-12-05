@@ -40,9 +40,6 @@ services:
       OCIS_MCP_LOG_LEVEL: ${OCIS_MCP_LOG_LEVEL:-info}
       OCIS_MCP_HTTP_TIMEOUT: ${OCIS_MCP_HTTP_TIMEOUT:-30s}
 
-    networks:
-      - proxy
-
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -50,6 +47,8 @@ services:
       - ALL
     mem_limit: 256m
     pids_limit: 100
+    dns:
+      - 10.255.255.2
 
     logging:
       driver: json-file
@@ -59,13 +58,11 @@ services:
 
     labels:
       traefik.enable: "true"
-      traefik.docker.network: ${TRAEFIK_NETWORK:-proxy}
+      traefik.docker.network: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK}
 
       # /mcp plus the OAuth discovery document clients fetch before signing in.
       traefik.http.routers.ocis-mcp.rule: Host(`${MCP_DOMAIN}`) && (PathPrefix(`/mcp`) || PathPrefix(`/.well-known/oauth-protected-resource`))
       traefik.http.routers.ocis-mcp.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
-      traefik.http.routers.ocis-mcp.tls: "true"
-      traefik.http.routers.ocis-mcp.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
       traefik.http.routers.ocis-mcp.middlewares: ocis-mcp-allowlist,ocis-mcp-ratelimit
       traefik.http.services.ocis-mcp.loadbalancer.server.port: "8090"
 
@@ -79,6 +76,6 @@ services:
       traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.burst: "60"
 
 networks:
-  proxy:
-    name: ${TRAEFIK_NETWORK:-proxy}
+  default:
+    name: bridge-net
     external: true
