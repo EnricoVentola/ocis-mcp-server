@@ -4,14 +4,38 @@ import (
 	"fmt"
 	"html/template"
 	"time"
+
+	"github.com/owncloud/ocis-mcp-server/internal/toolgate"
 )
 
 type dashboardData struct {
 	Admin    string
+	Page     string
 	Now      time.Time
 	Overview Overview
 	tracker  *Tracker
 }
+
+type toolsData struct {
+	Admin         string
+	Page          string
+	CSRF          string
+	Persistent    bool
+	Now           time.Time
+	UpdatedAt     time.Time
+	UpdatedBy     string
+	Tools         []toolRow
+	DisabledCount int
+	Changed       string
+}
+
+type toolRow struct {
+	toolgate.ToolInfo
+	Disabled bool
+}
+
+// Ago renders a time relative to the page's render time.
+func (d toolsData) Ago(t time.Time) string { return dashboardData{Now: d.Now}.Ago(t) }
 
 // Active reports whether a session counts as connected right now.
 func (d dashboardData) Active(s Session) bool { return d.tracker.IsActive(s, d.Now) }
@@ -55,6 +79,17 @@ header { display:flex; justify-content:space-between; align-items:center; paddin
 header h1 { font-size:16px; margin:0; font-weight:600; }
 header .who { color:var(--muted); }
 header a { color:var(--accent); margin-left:12px; text-decoration:none; }
+header nav a { margin-left:0; margin-right:16px; color:var(--muted); }
+header nav a.cur { color:var(--fg); font-weight:600; }
+header .left { display:flex; align-items:center; gap:24px; }
+button { font:inherit; font-size:12px; padding:4px 10px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+button.off { color:var(--bad); }
+tr.disabled td { background:color-mix(in srgb, var(--bad) 6%, transparent); }
+.badge { display:inline-block; font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
+.badge.ro { color:var(--ok); }
+.badge.danger { color:var(--bad); }
+.banner { padding:10px 16px; border-radius:8px; margin-bottom:16px; border:1px solid var(--line); background:var(--card); }
+.banner.warn { border-color:var(--bad); }
 main { max-width:1200px; margin:0 auto; padding:24px; }
 .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:24px; }
 .stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
@@ -83,6 +118,45 @@ code { font-size:12px; }
 .msg a { color:var(--accent); }
 `
 
+// headerTmpl is the shared page header with navigation; it needs .Admin and .Page.
+const headerTmpl = `<header><div class="left"><h1>oCIS MCP Server</h1>
+<nav><a href="/admin"{{if eq .Page "connections"}} class="cur"{{end}}>Connections</a><a href="/admin/tools"{{if eq .Page "tools"}} class="cur"{{end}}>Tools</a></nav></div>
+<div><span class="who">Signed in as {{.Admin}}</span><a href="/admin/logout">Sign out</a></div></header>`
+
+var toolsTmpl = template.Must(template.New("tools").Funcs(funcs).Parse(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oCIS MCP Server: tools</title>
+<style>` + styles + `</style></head>
+<body>
+` + headerTmpl + `
+<main>
+{{if .Changed}}<div class="banner">Updated <code>{{.Changed}}</code>. Connected apps are told the tool list changed; calls to disabled tools are refused immediately.</div>{{end}}
+{{if not .Persistent}}<div class="banner warn">Changes are kept in memory only and are lost when the server restarts. Set <code>OCIS_MCP_STATE_DIR</code> to a volume to save them.</div>{{end}}
+<div class="stats">
+  <div class="stat"><div class="n">{{len .Tools}}</div><div class="l">Tools</div></div>
+  <div class="stat"><div class="n">{{.DisabledCount}}</div><div class="l">Disabled</div></div>
+  <div class="stat"><div class="n">{{if .UpdatedBy}}{{.Ago .UpdatedAt}}{{else}}never{{end}}</div><div class="l">Last change{{if .UpdatedBy}} by {{.UpdatedBy}}{{end}}</div></div>
+</div>
+<section><h2>Tools</h2>
+<p class="note">Disabled tools are hidden from every user and app, and calls to them are refused. Enabled tools still only do what each user's own oCIS permissions allow.</p>
+<table>
+<tr><th>Tool</th><th>What it does</th><th>Kind</th><th>Status</th><th></th></tr>
+{{range .Tools}}<tr{{if .Disabled}} class="disabled"{{end}}>
+<td class="nw"><code>{{.Name}}</code></td>
+<td>{{.Description}}</td>
+<td>{{if .ReadOnly}}<span class="badge ro">read-only</span>{{else if .Destructive}}<span class="badge danger">destructive</span>{{else}}<span class="badge">changes data</span>{{end}}</td>
+<td class="nw">{{if .Disabled}}<span class="bad">disabled</span>{{else}}<span class="ok">enabled</span>{{end}}</td>
+<td class="nw"><form method="post" action="/admin/tools">
+<input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="tool" value="{{.Name}}">
+{{if .Disabled}}<input type="hidden" name="action" value="enable"><button type="submit">Enable</button>
+{{else}}<input type="hidden" name="action" value="disable"><button type="submit" class="off">Disable</button>{{end}}
+</form></td>
+</tr>{{end}}
+</table>
+</section>
+</main></body></html>`))
+
 var dashboardTmpl = template.Must(template.New("dashboard").Funcs(funcs).Parse(`<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -90,8 +164,7 @@ var dashboardTmpl = template.Must(template.New("dashboard").Funcs(funcs).Parse(`
 <title>oCIS MCP Server: connections</title>
 <style>` + styles + `</style></head>
 <body>
-<header><h1>oCIS MCP Server: connections</h1>
-<div><span class="who">Signed in as {{.Admin}}</span><a href="/admin/logout">Sign out</a></div></header>
+` + headerTmpl + `
 <main>
 <div class="stats">
   <div class="stat"><div class="n">{{.Overview.Active}}</div><div class="l">Connected now</div></div>

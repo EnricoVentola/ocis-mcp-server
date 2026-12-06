@@ -22,10 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected OAuth tokens and bearer secrets at warn with the reason, and oCIS API requests at
   debug level. Credentials, arguments and file contents are never logged.
 
-- **Admin dashboard** (`OCIS_MCP_ADMIN_UI=true`, oauth mode): read-only page at `/admin`
+- **Admin dashboard** (`OCIS_MCP_ADMIN_UI=true`, oauth mode): page at `/admin`
   listing connected users, their clients, sessions and recent tool calls (no arguments or
   results). Sign-in via the OAuth issuer with PKCE; access requires the oCIS Admin role, checked
   against oCIS with the user's own token.
+- **Tool switches**: the dashboard's Tools page can disable individual tools for everyone.
+  Disabled tools are hidden from tools/list, clients are notified, and calls are refused.
+  Saved to `OCIS_MCP_STATE_DIR/tools.json` (a volume at `/data` in the bundled compose file);
+  an unreadable file stops startup rather than re-enabling tools.
 
 ### Changed
 

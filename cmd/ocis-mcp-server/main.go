@@ -19,6 +19,7 @@ import (
 	"github.com/owncloud/ocis-mcp-server/internal/config"
 	"github.com/owncloud/ocis-mcp-server/internal/middleware"
 	"github.com/owncloud/ocis-mcp-server/internal/oauth"
+	"github.com/owncloud/ocis-mcp-server/internal/toolgate"
 	"github.com/owncloud/ocis-mcp-server/internal/tools"
 )
 
@@ -56,6 +57,24 @@ func main() {
 	)
 
 	tools.RegisterAll(server, ocisClient, cfg)
+
+	// Tools an administrator switched off in the dashboard. Loaded before any middleware is
+	// installed so the catalog listing is neither filtered nor logged; a damaged settings file
+	// stops startup rather than silently re-enabling tools.
+	gate, err := toolgate.New(server, cfg.StateDir)
+	if err != nil {
+		slog.Error("loading tool settings", "error", err)
+		os.Exit(1)
+	}
+	if err := gate.LoadCatalog(context.Background()); err != nil {
+		slog.Error("listing tools", "error", err)
+		os.Exit(1)
+	}
+	if err := gate.CheckWritable(); err != nil {
+		slog.Warn("OCIS_MCP_STATE_DIR is not writable: tool settings changed in the dashboard cannot be saved",
+			"dir", cfg.StateDir, "error", err)
+	}
+	server.AddReceivingMiddleware(gate.Middleware())
 	server.AddReceivingMiddleware(middleware.LogRequests(cfg.AppTokenUser))
 
 	var tracker *admin.Tracker
@@ -81,7 +100,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "http":
-		runHTTP(ctx, server, cfg, ocisClient, tracker)
+		runHTTP(ctx, server, cfg, ocisClient, tracker, gate)
 	}
 }
 
@@ -129,7 +148,7 @@ func mountOAuth(mux *http.ServeMux, server *mcp.Server, handler http.Handler, cf
 	return verifier
 }
 
-func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config, ocisClient *client.Client, tracker *admin.Tracker) {
+func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config, ocisClient *client.Client, tracker *admin.Tracker, gate *toolgate.Gate) {
 	handler := mcp.NewStreamableHTTPHandler(
 		func(_ *http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout},
@@ -139,7 +158,7 @@ func runHTTP(ctx context.Context, server *mcp.Server, cfg *config.Config, ocisCl
 	if cfg.AuthMode == "oauth" {
 		verifier := mountOAuth(mux, server, handler, cfg)
 		if tracker != nil {
-			ui := admin.NewUI(verifier, ocisClient, tracker, cfg.NewHTTPClient(), cfg.PublicOrigin())
+			ui := admin.NewUI(verifier, ocisClient, tracker, gate, cfg.NewHTTPClient(), cfg.PublicOrigin())
 			ui.Register(mux)
 			slog.Info("admin dashboard enabled: sign-in requires the oCIS Admin role",
 				"url", cfg.PublicOrigin()+"/admin", "redirect_uri", ui.RedirectURI())

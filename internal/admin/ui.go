@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/owncloud/ocis-mcp-server/internal/client"
 	"github.com/owncloud/ocis-mcp-server/internal/oauth"
+	"github.com/owncloud/ocis-mcp-server/internal/toolgate"
 )
 
 // AdminRoleID is the ID of oCIS's built-in Admin role (the same on every oCIS instance).
@@ -42,6 +44,7 @@ type UI struct {
 	verifier *oauth.Verifier
 	ocis     *client.Client
 	tracker  *Tracker
+	gate     *toolgate.Gate
 	http     *http.Client
 	origin   string // public origin, e.g. https://mcp.example.com
 	secure   bool   // set Secure cookies (public origin is https)
@@ -59,16 +62,18 @@ type pendingLogin struct {
 
 type uiSession struct {
 	user    string
+	csrf    string // token required on every state-changing form submission
 	expires time.Time
 }
 
 // NewUI returns the dashboard. origin is the server's public origin; the issuer must accept
 // origin+"/admin/callback" as a redirect URI for the verifier's client ID.
-func NewUI(verifier *oauth.Verifier, ocis *client.Client, tracker *Tracker, httpClient *http.Client, origin string) *UI {
+func NewUI(verifier *oauth.Verifier, ocis *client.Client, tracker *Tracker, gate *toolgate.Gate, httpClient *http.Client, origin string) *UI {
 	return &UI{
 		verifier: verifier,
 		ocis:     ocis,
 		tracker:  tracker,
+		gate:     gate,
 		http:     httpClient,
 		origin:   strings.TrimRight(origin, "/"),
 		secure:   strings.HasPrefix(origin, "https://"),
@@ -87,16 +92,20 @@ func (u *UI) Register(mux *http.ServeMux) {
 	mux.Handle("GET /admin/login", u.headers(http.HandlerFunc(u.login)))
 	mux.Handle("GET "+callbackPath, u.headers(http.HandlerFunc(u.callback)))
 	mux.Handle("GET /admin/logout", u.headers(http.HandlerFunc(u.logout)))
+	mux.Handle("GET /admin/tools", u.headers(http.HandlerFunc(u.toolsPage)))
+	mux.Handle("POST /admin/tools", u.headers(http.HandlerFunc(u.toggleTool)))
 }
 
 // headers applies a strict policy to every dashboard response: no scripts or external
-// resources, no framing, no caching, and no Referer (the callback URL carries the code).
+// resources, no framing, no caching, and no Referer to other sites (the callback URL carries
+// the code). "same-origin" rather than "no-referrer", because under no-referrer browsers send
+// "Origin: null" on form posts, which the Origin check on tool changes must refuse.
 func (u *UI) headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("Cache-Control", "no-store")
-		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Referrer-Policy", "same-origin")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		next.ServeHTTP(w, r)
@@ -230,6 +239,10 @@ func (u *UI) callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sid, err := randomToken()
+	csrf, err2 := randomToken()
+	if err == nil {
+		err = err2
+	}
 	if err != nil {
 		u.page(w, http.StatusInternalServerError, "Sign-in failed", "Could not create a session.", true)
 		return
@@ -247,7 +260,7 @@ func (u *UI) callback(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	u.sessions[sid] = uiSession{user: name, expires: now.Add(sessionTTL)}
+	u.sessions[sid] = uiSession{user: name, csrf: csrf, expires: now.Add(sessionTTL)}
 	u.mu.Unlock()
 
 	slog.Info("admin UI: signed in", "user", name)
@@ -340,18 +353,83 @@ func (u *UI) logout(w http.ResponseWriter, r *http.Request) {
 
 // currentUser returns the signed-in admin for the request, if any.
 func (u *UI) currentUser(r *http.Request) (string, bool) {
+	s, ok := u.currentSession(r)
+	return s.user, ok
+}
+
+func (u *UI) currentSession(r *http.Request) (uiSession, bool) {
 	c, err := r.Cookie(u.cookieName("ocis-mcp-admin"))
 	if err != nil {
-		return "", false
+		return uiSession{}, false
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	s, ok := u.sessions[c.Value]
 	if !ok || u.now().After(s.expires) {
 		delete(u.sessions, c.Value)
-		return "", false
+		return uiSession{}, false
 	}
-	return s.user, true
+	return s, true
+}
+
+// --- tool switches ---
+
+func (u *UI) toolsPage(w http.ResponseWriter, r *http.Request) {
+	s, ok := u.currentSession(r)
+	if !ok {
+		http.Redirect(w, r, "/admin/login", http.StatusFound)
+		return
+	}
+	data := toolsData{Admin: s.user, Page: "tools", CSRF: s.csrf, Persistent: u.gate.Persistent(), Now: u.now()}
+	data.UpdatedAt, data.UpdatedBy = u.gate.LastChange()
+	for _, t := range u.gate.Catalog() {
+		row := toolRow{ToolInfo: t, Disabled: u.gate.Disabled(t.Name)}
+		data.Tools = append(data.Tools, row)
+		if row.Disabled {
+			data.DisabledCount++
+		}
+		if t.Name == r.URL.Query().Get("changed") {
+			data.Changed = t.Name // only echo names of real tools
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := toolsTmpl.Execute(w, data); err != nil {
+		slog.Error("admin UI: render failed", "error", err)
+	}
+}
+
+// toggleTool switches one tool on or off. It requires a signed-in admin, the session's CSRF
+// token and, when the browser sends one, an Origin header matching this server.
+func (u *UI) toggleTool(w http.ResponseWriter, r *http.Request) {
+	s, ok := u.currentSession(r)
+	if !ok {
+		u.page(w, http.StatusUnauthorized, "Signed out", "Your dashboard session has ended. Sign in again to change tools.", true)
+		return
+	}
+	if o := r.Header.Get("Origin"); o != "" && o != u.origin {
+		u.page(w, http.StatusForbidden, "Request refused", "The request did not come from this dashboard.", false)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		u.page(w, http.StatusBadRequest, "Request refused", "The form could not be read.", false)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(s.csrf)) != 1 {
+		u.page(w, http.StatusForbidden, "Request refused", "The form has expired. Reload the page and try again.", false)
+		return
+	}
+	tool, action := r.PostForm.Get("tool"), r.PostForm.Get("action")
+	if action != "enable" && action != "disable" {
+		u.page(w, http.StatusBadRequest, "Request refused", "Unknown action.", false)
+		return
+	}
+	if err := u.gate.Set(tool, action == "enable", s.user); err != nil {
+		slog.Error("admin UI: changing tool failed", "tool", tool, "error", err)
+		u.page(w, http.StatusInternalServerError, "Change not saved", "The tool setting could not be changed: "+err.Error(), false)
+		return
+	}
+	http.Redirect(w, r, "/admin/tools?changed="+url.QueryEscape(tool), http.StatusSeeOther)
 }
 
 // --- pages ---
@@ -363,7 +441,7 @@ func (u *UI) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := u.now()
-	data := dashboardData{Admin: user, Now: now, Overview: u.tracker.Snapshot(), tracker: u.tracker}
+	data := dashboardData{Admin: user, Page: "connections", Now: now, Overview: u.tracker.Snapshot(), tracker: u.tracker}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := dashboardTmpl.Execute(w, data); err != nil {
 		slog.Error("admin UI: render failed", "error", err)

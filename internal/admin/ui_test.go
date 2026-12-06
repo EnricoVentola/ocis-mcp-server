@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
 	"github.com/owncloud/ocis-mcp-server/internal/config"
 	"github.com/owncloud/ocis-mcp-server/internal/oauth"
+	"github.com/owncloud/ocis-mcp-server/internal/toolgate"
 )
 
 const testClientID = "ocis-web-client"
@@ -34,6 +36,7 @@ func jwtFor(t *testing.T, iss, sub, username string) string {
 type testEnv struct {
 	idp, ocis  *httptest.Server
 	ui         *UI
+	gate       *toolgate.Gate
 	mux        *http.ServeMux
 	tokens     map[string]string // code -> access token
 	accounts   map[string]string // token -> account ID
@@ -110,7 +113,20 @@ func newTestEnv(t *testing.T) *testEnv {
 	cfg := &config.Config{OcisURL: env.ocis.URL, AuthMode: "oauth", Insecure: true, HTTPTimeout: 10 * time.Second}
 	verifier := oauth.NewVerifier(issuer, testClientID, env.idp.Client())
 	tracker := NewTracker(time.Hour)
-	env.ui = NewUI(verifier, client.New(cfg), tracker, env.idp.Client(), "http://mcp.test")
+	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "1"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "ocis_delete_user", Description: "Delete a user."},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+			return nil, nil, nil
+		})
+	gate, err := toolgate.New(srv, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.LoadCatalog(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	env.gate = gate
+	env.ui = NewUI(verifier, client.New(cfg), tracker, gate, env.idp.Client(), "http://mcp.test")
 	env.mux = http.NewServeMux()
 	env.ui.Register(env.mux)
 	return env
@@ -186,8 +202,8 @@ func TestAdminSignInFlow(t *testing.T) {
 	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
 		t.Errorf("CSP = %q", csp)
 	}
-	if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
-		t.Error("missing no-store / no-referrer headers")
+	if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "same-origin" {
+		t.Error("missing no-store / same-origin referrer headers")
 	}
 
 	// The state is one-time: replaying the callback fails.
@@ -262,7 +278,7 @@ func TestAdminSessionExpires(t *testing.T) {
 }
 
 func TestSecureCookies(t *testing.T) {
-	ui := NewUI(oauth.NewVerifier("https://idp", testClientID, http.DefaultClient), nil, NewTracker(time.Hour), http.DefaultClient, "https://mcp.example.com")
+	ui := NewUI(oauth.NewVerifier("https://idp", testClientID, http.DefaultClient), nil, NewTracker(time.Hour), nil, http.DefaultClient, "https://mcp.example.com")
 	rec := httptest.NewRecorder()
 	ui.setCookie(rec, "ocis-mcp-admin", "v", 60)
 	c := rec.Result().Cookies()[0]
@@ -289,5 +305,97 @@ func TestDashboardShowsTrackedSessions(t *testing.T) {
 	}
 	if strings.Contains(body, "/private") {
 		t.Error("dashboard leaked tool arguments")
+	}
+}
+
+func (env *testEnv) signIn(t *testing.T) *http.Cookie {
+	t.Helper()
+	state, login := env.startLogin(t)
+	return cookieFrom(env.do(t, "/admin/callback?code=admin-code&state="+state, login), "ocis-mcp-admin")
+}
+
+func (env *testEnv) post(t *testing.T, form url.Values, origin string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "http://mcp.test/admin/tools", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func csrfFrom(t *testing.T, body string) string {
+	t.Helper()
+	const marker = `name="csrf" value="`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("no CSRF token in page")
+	}
+	rest := body[i+len(marker):]
+	return rest[:strings.Index(rest, `"`)]
+}
+
+func TestToolsPageTogglesTools(t *testing.T) {
+	env := newTestEnv(t)
+	if rec := env.do(t, "/admin/tools"); rec.Code != http.StatusFound {
+		t.Fatalf("anonymous /admin/tools = %d, want redirect", rec.Code)
+	}
+	sess := env.signIn(t)
+	page := env.do(t, "/admin/tools", sess)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "ocis_delete_user") {
+		t.Fatalf("tools page = %d %s", page.Code, page.Body)
+	}
+	token := csrfFrom(t, page.Body.String())
+
+	rec := env.post(t, url.Values{"csrf": {token}, "tool": {"ocis_delete_user"}, "action": {"disable"}}, "http://mcp.test", sess)
+	if rec.Code != http.StatusSeeOther || !env.gate.Disabled("ocis_delete_user") {
+		t.Fatalf("disable = %d, disabled=%v body=%s", rec.Code, env.gate.Disabled("ocis_delete_user"), rec.Body)
+	}
+	if _, by := env.gate.LastChange(); by != "Alice Admin" {
+		t.Errorf("change recorded as %q, want the signed-in admin", by)
+	}
+	if body := env.do(t, "/admin/tools?changed=ocis_delete_user", sess).Body.String(); !strings.Contains(body, "Updated <code>ocis_delete_user</code>") || !strings.Contains(body, ">Enable<") {
+		t.Errorf("tools page after disabling does not show the change")
+	}
+
+	rec = env.post(t, url.Values{"csrf": {token}, "tool": {"ocis_delete_user"}, "action": {"enable"}}, "", sess)
+	if rec.Code != http.StatusSeeOther || env.gate.Disabled("ocis_delete_user") {
+		t.Errorf("enable = %d", rec.Code)
+	}
+}
+
+func TestToolsPageRefusesForgedRequests(t *testing.T) {
+	env := newTestEnv(t)
+	sess := env.signIn(t)
+	token := csrfFrom(t, env.do(t, "/admin/tools", sess).Body.String())
+	disable := func(csrf string) url.Values {
+		return url.Values{"csrf": {csrf}, "tool": {"ocis_delete_user"}, "action": {"disable"}}
+	}
+
+	cases := map[string]*httptest.ResponseRecorder{
+		"not signed in":      env.post(t, disable(token), ""),
+		"missing CSRF token": env.post(t, disable(""), "", sess),
+		"wrong CSRF token":   env.post(t, disable("forged"), "", sess),
+		"cross-site origin":  env.post(t, disable(token), "https://evil.example", sess),
+		"opaque origin":      env.post(t, disable(token), "null", sess),
+		"unknown action":     env.post(t, url.Values{"csrf": {token}, "tool": {"ocis_delete_user"}, "action": {"delete"}}, "", sess),
+		"unknown tool":       env.post(t, url.Values{"csrf": {token}, "tool": {"no_such_tool"}, "action": {"disable"}}, "", sess),
+	}
+	for name, rec := range cases {
+		if rec.Code < 400 {
+			t.Errorf("%s: status %d, want an error", name, rec.Code)
+		}
+	}
+	if env.gate.Disabled("ocis_delete_user") {
+		t.Error("a refused request changed the tool")
+	}
+	// The page must not echo arbitrary names passed in the URL.
+	if strings.Contains(env.do(t, "/admin/tools?changed=%3Cscript%3E", sess).Body.String(), "Updated") {
+		t.Error("tools page echoed an unknown name")
 	}
 }

@@ -104,6 +104,7 @@ export OCIS_MCP_OIDC_ACCESS_TOKEN="<access-token>"
 | `OCIS_MCP_OAUTH_AUDIENCE` | oauth | OAuth client ID the MCP client signs in with; tokens for other clients are rejected |
 | `OCIS_MCP_PUBLIC_URL` | oauth | Public URL of the endpoint, e.g. `https://mcp.example.com/mcp` |
 | `OCIS_MCP_ADMIN_UI` | No | `true` enables the [admin dashboard](#admin-dashboard) at `/admin` (oauth mode only) |
+| `OCIS_MCP_STATE_DIR` | No | Writable directory (a volume) where dashboard settings such as disabled tools are saved. Unset keeps them in memory |
 | `OCIS_MCP_OAUTH_SCOPES` | No | Scopes advertised to clients (default `openid profile email offline_access`) |
 | `OCIS_MCP_LOG_LEVEL` | No | `debug`, `info` (default), `warn`, `error`. See [Logging](#logging) |
 
@@ -210,7 +211,7 @@ text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not
 
 ### Admin dashboard
 
-With `OCIS_MCP_ADMIN_UI=true` (oauth mode only) the server serves a read-only dashboard at
+With `OCIS_MCP_ADMIN_UI=true` (oauth mode only) the server serves a dashboard at
 `/admin` showing who is connected: users, the client each connection reported (e.g. `claude-ai`),
 sessions, and recent tool calls with outcome and duration. Tool arguments, file names and results
 are never recorded. Data is kept in memory for 24 hours and is lost on restart.
@@ -227,6 +228,16 @@ Setup:
 2. Route `/admin` to the server in your reverse proxy (the bundled `docker-compose.yml` does).
 3. If you restrict `/mcp` to Anthropic's IP ranges at a firewall or CDN, exempt `/admin`, or
    allow your own IP: admins open the dashboard from their browser.
+
+**Switching tools off.** The dashboard's **Tools** page lists every tool with its kind
+(read-only, changes data, destructive) and an Enable/Disable button. A disabled tool is removed
+from every user's tool list, connected apps are notified that the list changed, and calls to it
+are refused even from apps holding an old list. Enabled tools still only do what each user's own
+oCIS permissions allow. Changes are saved to `OCIS_MCP_STATE_DIR/tools.json` (the bundled
+`docker-compose.yml` mounts a named volume at `/data`); without it they are lost on restart. If
+that file exists but cannot be read, the server refuses to start rather than re-enabling every
+tool. The file also applies when the dashboard is off, and each change is logged with the admin's
+name. Buttons are protected by a per-session CSRF token and an Origin check.
 
 HTTP sessions idle for an hour are now closed (clients reconnect automatically), which also
 bounds the dashboard's "connected now" count.

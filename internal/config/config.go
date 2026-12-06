@@ -62,6 +62,10 @@ type Config struct {
 	// uses the OAuth issuer and requires the oCIS Admin role. Requires AuthMode "oauth".
 	AdminUI bool // OCIS_MCP_ADMIN_UI
 
+	// StateDir is a writable directory (typically a volume) where settings changed in the admin
+	// dashboard, such as disabled tools, are saved. Empty keeps such changes in memory only.
+	StateDir string // OCIS_MCP_STATE_DIR
+
 	// Logging
 	LogLevel string // OCIS_MCP_LOG_LEVEL (default: "info")
 
@@ -91,6 +95,7 @@ func Load() (*Config, error) {
 		PublicURL:            os.Getenv("OCIS_MCP_PUBLIC_URL"),
 		OAuthScopes:          strings.Fields(os.Getenv("OCIS_MCP_OAUTH_SCOPES")),
 		AdminUI:              envBool("OCIS_MCP_ADMIN_UI"),
+		StateDir:             os.Getenv("OCIS_MCP_STATE_DIR"),
 		LogLevel:             os.Getenv("OCIS_MCP_LOG_LEVEL"),
 		Insecure:             envBool("OCIS_MCP_INSECURE"),
 		TLSSkipVerify:        envBool("OCIS_MCP_TLS_SKIP_VERIFY"),

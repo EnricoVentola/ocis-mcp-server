@@ -17,6 +17,8 @@ services:
       OCIS_MCP_PUBLIC_URL: https://${MCP_DOMAIN}/mcp
       # Admin dashboard at https://${MCP_DOMAIN}/admin (oCIS admins only). Off unless set to true.
       OCIS_MCP_ADMIN_UI: ${OCIS_MCP_ADMIN_UI:-false}
+      # Settings changed in the dashboard (disabled tools) are saved here, on the volume below.
+      OCIS_MCP_STATE_DIR: /data
       
       # --- MCP endpoint (claude.ai -> MCP server) ---
       OCIS_MCP_TRANSPORT: http
@@ -35,6 +37,9 @@ services:
     dns:
       - 10.255.255.2
       
+    volumes:
+      - ocis-mcp-data:/data
+
     logging:
       driver: json-file
       options:
@@ -58,6 +63,9 @@ services:
       # Generous limits: a busy session issues bursts of tool calls.
       traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.average: "20"
       traefik.http.middlewares.ocis-mcp-ratelimit.ratelimit.burst: "60"
+
+volumes:
+  ocis-mcp-data:
 
 networks:
   default:
