@@ -231,8 +231,10 @@ Setup:
 
 **Switching tools off.** The dashboard's **Tools** page lists every tool with its kind
 (read-only, changes data, destructive) and an Enable/Disable button. A disabled tool is removed
-from every user's tool list, connected apps are notified that the list changed, and calls to it
-are refused even from apps holding an old list. Enabled tools still only do what each user's own
+from every user's tool list and calls to it are refused immediately, even from apps holding an old
+list. Connected apps are sent a tool-list-changed notification, but apps such as claude.ai keep
+the tool list they fetched at the start of a conversation, so the change shows up in their next
+conversation. Enabled tools still only do what each user's own
 oCIS permissions allow. Changes are saved to `OCIS_MCP_STATE_DIR/tools.json` (the bundled
 `docker-compose.yml` mounts a named volume at `/data`); without it they are lost on restart. If
 that file exists but cannot be read, the server refuses to start rather than re-enabling every

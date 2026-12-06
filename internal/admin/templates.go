@@ -131,7 +131,7 @@ var toolsTmpl = template.Must(template.New("tools").Funcs(funcs).Parse(`<!DOCTYP
 <body>
 ` + headerTmpl + `
 <main>
-{{if .Changed}}<div class="banner">Updated <code>{{.Changed}}</code>. Connected apps are told the tool list changed; calls to disabled tools are refused immediately.</div>{{end}}
+{{if .Changed}}<div class="banner">Updated <code>{{.Changed}}</code>. Calls to disabled tools are refused immediately. Apps pick up the new tool list in their next conversation (claude.ai keeps a conversation's tool list once it has started).</div>{{end}}
 {{if not .Persistent}}<div class="banner warn">Changes are kept in memory only and are lost when the server restarts. Set <code>OCIS_MCP_STATE_DIR</code> to a volume to save them.</div>{{end}}
 <div class="stats">
   <div class="stat"><div class="n">{{len .Tools}}</div><div class="l">Tools</div></div>
