@@ -20,6 +20,11 @@ const (
 	maxCalls = 200
 	// retainFor is how long a session is remembered after its last request.
 	retainFor = 24 * time.Hour
+	// maxMethods caps the distinct request types counted per session; further types are
+	// counted as "other" (method names come from the client).
+	maxMethods = 32
+	// otherMethod buckets request types beyond maxMethods or with overlong names.
+	otherMethod = "other"
 )
 
 // Session describes one MCP session as seen by the server. Tool arguments and results are
@@ -36,7 +41,17 @@ type Session struct {
 	ToolCalls     int
 	Errors        int
 	Tools         map[string]int // tool name -> calls
+	Methods       map[string]int // MCP request type (e.g. "tools/list") -> count
 }
+
+// MethodCount is an MCP request type with its count.
+type MethodCount struct {
+	Method string
+	Count  int
+}
+
+// RequestTypes returns the session's request types, most frequent first.
+func (s Session) RequestTypes() []MethodCount { return sortedMethods(s.Methods) }
 
 // Call is one tool call in the activity feed.
 type Call struct {
@@ -54,6 +69,7 @@ type UserSummary struct {
 	Clients        []string
 	Sessions       int
 	ActiveSessions int
+	Requests       int
 	ToolCalls      int
 	Errors         int
 	FirstSeen      time.Time
@@ -70,9 +86,10 @@ type ToolCount struct {
 // Overview is a consistent snapshot of the tracker for display.
 type Overview struct {
 	Users    []UserSummary
-	Sessions []Session // most recently seen first
-	Calls    []Call    // newest first
-	Active   int       // sessions seen within the idle timeout
+	Sessions []Session     // most recently seen first
+	Calls    []Call        // newest first
+	Active   int           // sessions seen within the idle timeout
+	Methods  []MethodCount // request types across all sessions, most frequent first
 }
 
 // Tracker records MCP sessions in memory. It is safe for concurrent use. Data is lost on restart.
@@ -121,11 +138,19 @@ func (t *Tracker) record(method string, req mcp.Request, res mcp.Result, err err
 	s, ok := t.sessions[id]
 	if !ok {
 		t.pruneLocked(now)
-		s = &Session{ID: id, Started: now, Tools: map[string]int{}}
+		s = &Session{ID: id, Started: now, Tools: map[string]int{}, Methods: map[string]int{}}
 		t.sessions[id] = s
 	}
 	s.LastSeen = now
 	s.Requests++
+	key := method
+	if len(key) > 64 {
+		key = otherMethod
+	}
+	if _, seen := s.Methods[key]; !seen && len(s.Methods) >= maxMethods {
+		key = otherMethod
+	}
+	s.Methods[key]++
 	if user != "" {
 		s.User = user
 	}
@@ -201,6 +226,10 @@ func (t *Tracker) Snapshot() Overview {
 		for k, v := range s.Tools {
 			cp.Tools[k] = v
 		}
+		cp.Methods = make(map[string]int, len(s.Methods))
+		for k, v := range s.Methods {
+			cp.Methods[k] = v
+		}
 		sessions = append(sessions, cp)
 	}
 	// Copy the ring oldest-first (once full, the oldest entry sits at t.next), then reverse.
@@ -222,7 +251,11 @@ func (t *Tracker) Snapshot() Overview {
 	tools := map[string]map[string]int{}
 	clients := map[string]map[string]bool{}
 	active := 0
+	methods := map[string]int{}
 	for _, s := range sessions {
+		for k, v := range s.Methods {
+			methods[k] += v
+		}
 		name := s.User
 		if name == "" {
 			name = "(unknown)"
@@ -235,6 +268,7 @@ func (t *Tracker) Snapshot() Overview {
 			clients[name] = map[string]bool{}
 		}
 		u.Sessions++
+		u.Requests += s.Requests
 		if t.IsActive(s, now) {
 			u.ActiveSessions++
 			active++
@@ -266,8 +300,46 @@ func (t *Tracker) Snapshot() Overview {
 	}
 	sort.Slice(users, func(i, j int) bool { return users[i].LastSeen.After(users[j].LastSeen) })
 
-	return Overview{Users: users, Sessions: sessions, Calls: calls, Active: active}
+	return Overview{Users: users, Sessions: sessions, Calls: calls, Active: active, Methods: sortedMethods(methods)}
 }
+
+func sortedMethods(m map[string]int) []MethodCount {
+	out := make([]MethodCount, 0, len(m))
+	for k, v := range m {
+		out = append(out, MethodCount{Method: k, Count: v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Method < out[j].Method
+	})
+	return out
+}
+
+// methodDescriptions explains common MCP request types in plain words for the dashboard.
+var methodDescriptions = map[string]string{
+	"initialize":                       "Connection setup: the app introduces itself",
+	"notifications/initialized":        "Connection ready",
+	"ping":                             "Keep-alive check",
+	"tools/list":                       "App asked which tools exist",
+	"tools/call":                       "Claude used a tool",
+	"prompts/list":                     "App asked which guided prompts exist",
+	"prompts/get":                      "A guided prompt was opened",
+	"resources/list":                   "App asked which resources exist",
+	"resources/templates/list":         "App asked which resource templates exist",
+	"resources/read":                   "A resource (ocis://...) was read",
+	"resources/subscribe":              "App subscribed to resource updates",
+	"resources/unsubscribe":            "App unsubscribed from resource updates",
+	"completion/complete":              "Argument autocompletion",
+	"logging/setLevel":                 "App changed the server's log level for it",
+	"notifications/cancelled":          "App cancelled a request in progress",
+	"notifications/roots/list_changed": "App's roots changed",
+	otherMethod:                        "Other or unrecognised request types",
+}
+
+// Describe returns a plain-language explanation of an MCP request type, or "".
+func Describe(method string) string { return methodDescriptions[method] }
 
 func topTools(m map[string]int, n int) []ToolCount {
 	out := make([]ToolCount, 0, len(m))

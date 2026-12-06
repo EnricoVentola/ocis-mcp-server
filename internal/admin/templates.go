@@ -41,8 +41,9 @@ var funcs = template.FuncMap{
 		}
 		return id
 	},
-	"ms":    func(d time.Duration) int64 { return d.Milliseconds() },
-	"clock": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") },
+	"ms":       func(d time.Duration) int64 { return d.Milliseconds() },
+	"clock":    func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC") },
+	"describe": Describe,
 }
 
 const styles = `
@@ -74,6 +75,9 @@ td.num { font-variant-numeric:tabular-nums; }
 .muted { color:var(--muted); }
 code { font-size:12px; }
 .empty { padding:16px; color:var(--muted); }
+.nw { white-space:nowrap; }
+.types { display:block; color:var(--muted); font-size:12px; margin-top:2px; }
+.types code { font-size:11px; }
 .msg { max-width:460px; margin:12vh auto; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:24px; }
 .msg h1 { font-size:18px; margin-top:0; }
 .msg a { color:var(--accent); }
@@ -98,11 +102,12 @@ var dashboardTmpl = template.Must(template.New("dashboard").Funcs(funcs).Parse(`
 
 <section><h2>Users</h2>
 {{if .Overview.Users}}<table>
-<tr><th>User</th><th>Clients</th><th>Sessions</th><th>Tool calls</th><th>Most used tools</th><th>Last seen</th></tr>
+<tr><th>User</th><th>Clients</th><th>Sessions</th><th>Requests</th><th>Tool calls</th><th>Most used tools</th><th>Last seen</th></tr>
 {{range .Overview.Users}}<tr>
 <td><span class="dot{{if .ActiveSessions}} on{{end}}"></span>{{.User}}</td>
 <td>{{range $i, $c := .Clients}}{{if $i}}, {{end}}{{$c}}{{else}}<span class="muted">unknown</span>{{end}}</td>
 <td class="num">{{.ActiveSessions}} active / {{.Sessions}}</td>
+<td class="num">{{.Requests}}</td>
 <td class="num">{{.ToolCalls}}{{if .Errors}} <span class="bad">({{.Errors}} failed)</span>{{end}}</td>
 <td>{{range $i, $t := .TopTools}}{{if $i}}, {{end}}<code>{{$t.Tool}}</code> {{$t.Count}}{{else}}<span class="muted">none</span>{{end}}</td>
 <td>{{$.Ago .LastSeen}}</td>
@@ -111,20 +116,32 @@ var dashboardTmpl = template.Must(template.New("dashboard").Funcs(funcs).Parse(`
 </section>
 
 <section><h2>Sessions</h2>
-<p class="note">One row per MCP connection. "Client" is what the app reported when it connected. A session counts as connected while it has made a request within the idle timeout.</p>
+<p class="note">One row per MCP connection. "Client" is what the app reported when it connected. A session counts as connected while it has made a request within the idle timeout. Requests are broken down by type below each count.</p>
 {{if .Overview.Sessions}}<table>
 <tr><th>User</th><th>Client</th><th>Protocol</th><th>Session</th><th>Started</th><th>Last seen</th><th>Requests</th><th>Tool calls</th></tr>
 {{range .Overview.Sessions}}<tr>
-<td><span class="dot{{if $.Active .}} on{{end}}"></span>{{if .User}}{{.User}}{{else}}<span class="muted">unknown</span>{{end}}</td>
-<td>{{if .Client}}{{.Client}} <span class="muted">{{.ClientVersion}}</span>{{else}}<span class="muted">unknown</span>{{end}}</td>
-<td><code>{{.Protocol}}</code></td>
-<td><code>{{short .ID}}</code></td>
-<td>{{$.Ago .Started}}</td>
-<td>{{$.Ago .LastSeen}}</td>
-<td class="num">{{.Requests}}</td>
+<td class="nw"><span class="dot{{if $.Active .}} on{{end}}"></span>{{if .User}}{{.User}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+<td class="nw">{{if .Client}}{{.Client}} <span class="muted">{{.ClientVersion}}</span>{{else}}<span class="muted">unknown</span>{{end}}</td>
+<td class="nw"><code>{{.Protocol}}</code></td>
+<td class="nw"><code>{{short .ID}}</code></td>
+<td class="nw">{{$.Ago .Started}}</td>
+<td class="nw">{{$.Ago .LastSeen}}</td>
+<td class="num">{{.Requests}}<span class="types">{{range $i, $m := .RequestTypes}}{{if $i}} · {{end}}<code>{{$m.Method}}</code> {{$m.Count}}{{end}}</span></td>
 <td class="num">{{.ToolCalls}}{{if .Errors}} <span class="bad">({{.Errors}} failed)</span>{{end}}</td>
 </tr>{{end}}
 </table>{{else}}<div class="empty">No sessions yet.</div>{{end}}
+</section>
+
+<section><h2>Request types (24h)</h2>
+<p class="note">Every message apps sent, across all sessions. Only <code>tools/call</code> means Claude actually used oCIS; the rest is connecting, discovering what is available and keep-alives.</p>
+{{if .Overview.Methods}}<table>
+<tr><th>Type</th><th>Count</th><th>What it means</th></tr>
+{{range .Overview.Methods}}<tr>
+<td><code>{{.Method}}</code></td>
+<td class="num">{{.Count}}</td>
+<td>{{with describe .Method}}{{.}}{{else}}<span class="muted">-</span>{{end}}</td>
+</tr>{{end}}
+</table>{{else}}<div class="empty">No requests yet.</div>{{end}}
 </section>
 
 <section><h2>Recent tool calls</h2>

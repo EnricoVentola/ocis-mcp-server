@@ -282,7 +282,7 @@ func TestDashboardShowsTrackedSessions(t *testing.T) {
 	state, login := env.startLogin(t)
 	sess := cookieFrom(env.do(t, "/admin/callback?code=admin-code&state="+state, login), "ocis-mcp-admin")
 	body := env.do(t, "/admin", sess).Body.String()
-	for _, want := range []string{"carol", "ocis_list_my_spaces", "Connected now"} {
+	for _, want := range []string{"carol", "ocis_list_my_spaces", "Connected now", "Request types (24h)", "<code>tools/call</code> 1", "Claude used a tool"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard missing %q", want)
 		}

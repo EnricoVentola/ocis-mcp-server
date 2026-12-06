@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,43 @@ func TestTrackerCapsSessions(t *testing.T) {
 
 var okHandler = func(context.Context, string, mcp.Request) (mcp.Result, error) {
 	return &mcp.CallToolResult{}, nil
+}
+
+func TestTrackerCountsRequestTypes(t *testing.T) {
+	tr := NewTracker(time.Hour)
+	h := tr.Middleware()(okHandler)
+	for _, m := range []string{"initialize", "notifications/initialized", "tools/list", "ping", "ping", "tools/call"} {
+		_, _ = h(context.Background(), m, toolReq("dave", "ocis_get_me"))
+	}
+	ov := tr.Snapshot()
+	s := ov.Sessions[0]
+	if s.Requests != 6 || s.Methods["ping"] != 2 || s.Methods["tools/call"] != 1 || s.Methods["initialize"] != 1 {
+		t.Errorf("methods = %v (requests %d)", s.Methods, s.Requests)
+	}
+	types := s.RequestTypes()
+	if len(types) != 5 || types[0] != (MethodCount{"ping", 2}) {
+		t.Errorf("RequestTypes should be sorted by count: %+v", types)
+	}
+	if len(ov.Methods) != 5 || ov.Methods[0].Method != "ping" {
+		t.Errorf("overview methods = %+v", ov.Methods)
+	}
+	if ov.Users[0].Requests != 6 {
+		t.Errorf("user requests = %d", ov.Users[0].Requests)
+	}
+	if Describe("tools/call") == "" || Describe("made/up") != "" {
+		t.Error("Describe: want text for known types and none for unknown")
+	}
+}
+
+func TestTrackerCapsRequestTypes(t *testing.T) {
+	tr := NewTracker(time.Hour)
+	h := tr.Middleware()(okHandler)
+	for i := range maxMethods + 10 {
+		_, _ = h(context.Background(), "x/"+string(rune('A'+i)), toolReq("eve", ""))
+	}
+	_, _ = h(context.Background(), strings.Repeat("y", 100), toolReq("eve", ""))
+	m := tr.Snapshot().Sessions[0].Methods
+	if len(m) > maxMethods+1 || m[otherMethod] != 11 {
+		t.Errorf("want at most %d types with the excess (11) in %q, got %d types, other=%d", maxMethods+1, otherMethod, len(m), m[otherMethod])
+	}
 }
