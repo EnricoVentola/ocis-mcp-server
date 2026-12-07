@@ -19,6 +19,9 @@ COPY --from=builder /bin/ocis-mcp-server /usr/local/bin/ocis-mcp-server
 
 # Run as non-root
 RUN addgroup -S mcp && adduser -S mcp -G mcp
+# Writable settings directory (OCIS_MCP_STATE_DIR). A named volume mounted here inherits
+# this ownership, so the non-root user can save dashboard settings.
+RUN mkdir -p /data && chown mcp:mcp /data
 USER mcp
 
 EXPOSE 8090

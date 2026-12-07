@@ -58,6 +58,14 @@ type Config struct {
 	// OAuthScopes are the scopes advertised to clients (space-separated in the env var).
 	OAuthScopes []string // OCIS_MCP_OAUTH_SCOPES (default: "openid profile email offline_access")
 
+	// AdminUI enables the web dashboard at /admin that lists connected MCP sessions. Sign-in
+	// uses the OAuth issuer and requires the oCIS Admin role. Requires AuthMode "oauth".
+	AdminUI bool // OCIS_MCP_ADMIN_UI
+
+	// StateDir is a writable directory (typically a volume) where settings changed in the admin
+	// dashboard, such as disabled tools, are saved. Empty keeps such changes in memory only.
+	StateDir string // OCIS_MCP_STATE_DIR
+
 	// Logging
 	LogLevel string // OCIS_MCP_LOG_LEVEL (default: "info")
 
@@ -86,6 +94,8 @@ func Load() (*Config, error) {
 		OAuthAudience:        os.Getenv("OCIS_MCP_OAUTH_AUDIENCE"),
 		PublicURL:            os.Getenv("OCIS_MCP_PUBLIC_URL"),
 		OAuthScopes:          strings.Fields(os.Getenv("OCIS_MCP_OAUTH_SCOPES")),
+		AdminUI:              envBool("OCIS_MCP_ADMIN_UI"),
+		StateDir:             os.Getenv("OCIS_MCP_STATE_DIR"),
 		LogLevel:             os.Getenv("OCIS_MCP_LOG_LEVEL"),
 		Insecure:             envBool("OCIS_MCP_INSECURE"),
 		TLSSkipVerify:        envBool("OCIS_MCP_TLS_SKIP_VERIFY"),
@@ -144,6 +154,10 @@ func (c *Config) validate() error {
 
 	if c.Transport != "stdio" && c.Transport != "http" {
 		return fmt.Errorf("OCIS_MCP_TRANSPORT must be 'stdio' or 'http', got %q", c.Transport)
+	}
+
+	if c.AdminUI && c.AuthMode != "oauth" {
+		return fmt.Errorf("OCIS_MCP_ADMIN_UI requires OCIS_MCP_AUTH_MODE=oauth: admins sign in to the dashboard through the OAuth issuer")
 	}
 
 	switch c.AuthMode {
@@ -221,6 +235,15 @@ func (c *Config) ResourceMetadataURL() string {
 	u.Path = "/.well-known/oauth-protected-resource" + strings.TrimRight(u.Path, "/")
 	u.RawQuery, u.Fragment = "", ""
 	return u.String()
+}
+
+// PublicOrigin returns the scheme and host of PublicURL, e.g. https://mcp.example.com.
+func (c *Config) PublicOrigin() string {
+	u, err := url.Parse(c.PublicURL)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // ResourceMetadataPath returns the path part of ResourceMetadataURL, for routing.

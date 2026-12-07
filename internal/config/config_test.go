@@ -15,6 +15,7 @@ func clearEnv() {
 		"OCIS_MCP_TRANSPORT", "OCIS_MCP_HTTP_ADDR", "OCIS_MCP_HTTP_SECRET", "OCIS_MCP_LOG_LEVEL",
 		"OCIS_MCP_INSECURE", "OCIS_MCP_TLS_SKIP_VERIFY", "OCIS_MCP_HTTP_TIMEOUT",
 		"OCIS_MCP_OAUTH_ISSUER", "OCIS_MCP_OAUTH_AUDIENCE", "OCIS_MCP_PUBLIC_URL", "OCIS_MCP_OAUTH_SCOPES",
+		"OCIS_MCP_ADMIN_UI", "OCIS_MCP_STATE_DIR",
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -389,5 +390,29 @@ func TestLoadUnknownAuthMode(t *testing.T) {
 	_ = os.Setenv("OCIS_MCP_AUTH_MODE", "oauht")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for unknown auth mode")
+	}
+}
+
+func TestLoadAdminUI(t *testing.T) {
+	setOAuthEnv()
+	_ = os.Setenv("OCIS_MCP_ADMIN_UI", "true")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.AdminUI {
+		t.Error("AdminUI = false, want true")
+	}
+	if got := cfg.PublicOrigin(); got != "https://mcp.example.com" {
+		t.Errorf("PublicOrigin = %q", got)
+	}
+
+	clearEnv()
+	_ = os.Setenv("OCIS_MCP_OCIS_URL", "https://ocis.example.com")
+	_ = os.Setenv("OCIS_MCP_APP_TOKEN_USER", "a")
+	_ = os.Setenv("OCIS_MCP_APP_TOKEN_VALUE", "t")
+	_ = os.Setenv("OCIS_MCP_ADMIN_UI", "true")
+	if _, err := Load(); err == nil {
+		t.Error("want error: admin UI without oauth mode")
 	}
 }
