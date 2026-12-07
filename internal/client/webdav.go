@@ -83,10 +83,6 @@ type FileInfo struct {
 	// browser signed in to oCIS, it shows the resource and opens a file in its default app, for
 	// example ONLYOFFICE for office documents. It never downloads anything by itself.
 	WebURL string `json:"web_url,omitempty"`
-	// AppURL opens a file directly in the app oCIS uses for its type (AppName, for example
-	// OnlyOffice). Set by tools that look it up; empty for folders and files no app handles.
-	AppURL  string `json:"app_url,omitempty"`
-	AppName string `json:"app_name,omitempty"`
 }
 
 // ToFileInfo converts a WebDAV Response to a FileInfo.

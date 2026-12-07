@@ -18,7 +18,6 @@ type Client struct {
 	http    *http.Client
 	baseURL string
 	cfg     *config.Config
-	apps    *appCache
 }
 
 // New creates a Client from the given configuration.
@@ -27,7 +26,6 @@ func New(cfg *config.Config) *Client {
 		http:    cfg.NewHTTPClient(),
 		baseURL: cfg.OcisBaseURL(),
 		cfg:     cfg,
-		apps:    &appCache{},
 	}
 }
 

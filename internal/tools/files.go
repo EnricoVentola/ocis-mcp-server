@@ -59,11 +59,8 @@ type DownloadFileOutput struct {
 	// ExtractedFrom names the document format (docx, xlsx, pptx, odt, ods, odp) when Content
 	// is text extracted from an office document rather than the file's raw bytes.
 	ExtractedFrom string `json:"extracted_from,omitempty"`
-	// WebURL, AppURL and AppName are the file's links (see client.FileInfo). Empty if they
-	// could not be looked up.
-	WebURL  string `json:"web_url,omitempty"`
-	AppURL  string `json:"app_url,omitempty"`
-	AppName string `json:"app_name,omitempty"`
+	// WebURL opens the file in oCIS Web (see client.FileInfo.WebURL). Empty if it could not be looked up.
+	WebURL string `json:"web_url,omitempty"`
 }
 
 type MoveFileInput struct {
@@ -137,13 +134,13 @@ type ResourceMetadataOutput struct {
 func registerFiles(s *mcp.Server, c *client.Client) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_list_files",
-		Description: "List directory contents in a space. Returns file names, sizes, types, modification dates, a web_url per item that opens it in oCIS Web, and for documents an app_url that opens them in an app such as ONLYOFFICE.",
+		Description: "List directory contents in a space. Returns file names, sizes, types, modification dates, and a web_url per item that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleListFiles(c))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_get_file_info",
-		Description: "Get metadata for a specific file or folder (size, type, permissions, owner) and its links: web_url shows it in oCIS Web, and for documents app_url (with app_name) opens it directly in an app such as ONLYOFFICE. Both need the user signed in to oCIS and never download anything.",
+		Description: "Get metadata for a specific file or folder (size, type, permissions, owner) and its web_url. Opened by a user signed in to oCIS, web_url shows the item in oCIS Web and opens a file in its default app, for example ONLYOFFICE for office documents. Files with no app (a .zip, say) are shown in their folder; the link never downloads anything.",
 		Annotations: readOnlyAnnotations(),
 	}, handleGetFileInfo(c))
 
@@ -161,7 +158,7 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_download_file",
-		Description: "Download file content from a space. Returns the content of text files, the extracted text of office documents (docx, xlsx, pptx, odt, ods, odp), or metadata for other binary files, plus the file's web_url and, for documents, app_url for opening it in oCIS.",
+		Description: "Download file content from a space. Returns the content of text files, the extracted text of office documents (docx, xlsx, pptx, odt, ods, odp), or metadata for other binary files, plus the file's web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleDownloadFile(c))
 
@@ -197,7 +194,7 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_get_resource_by_id",
-		Description: "Get file or folder by unique resource ID, including its web_url and, for documents, app_url for opening it in oCIS.",
+		Description: "Get file or folder by unique resource ID, including its web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleGetResourceByID(c))
 
@@ -230,26 +227,14 @@ func davPath(spaceID, path string) string {
 	return fmt.Sprintf("/dav/spaces/%s/%s", url.PathEscape(spaceID), path)
 }
 
-// linksFor looks up the oCIS Web links of the file at davPath. It is best effort: the
-// caller already has what it asked for, so a failed lookup returns no links rather than an error.
-func linksFor(ctx context.Context, c *client.Client, davPath string) client.FileInfo {
+// webURLFor looks up the oCIS Web link of the resource at davPath. It is best effort: the
+// caller already has what it asked for, so a failed lookup returns "" rather than an error.
+func webURLFor(ctx context.Context, c *client.Client, davPath string) string {
 	ms, err := client.Propfind(ctx, c, davPath, "0")
 	if err != nil || len(ms.Responses) == 0 {
-		return client.FileInfo{}
+		return ""
 	}
-	fi := ms.Responses[0].ToFileInfo()
-	addAppLink(ctx, c, &fi)
-	return fi
-}
-
-// addAppLink sets the app link of a file that an app such as ONLYOFFICE can open.
-func addAppLink(ctx context.Context, c *client.Client, fi *client.FileInfo) {
-	if fi.Type != "file" {
-		return
-	}
-	if app := c.AppFor(ctx, fi.ContentType, fi.Name); app != "" {
-		fi.AppURL, fi.AppName = c.AppURL(fi.FileID, app, fi.WebURL), app
-	}
+	return ms.Responses[0].ToFileInfo().WebURL
 }
 
 func handleListFiles(c *client.Client) mcp.ToolHandlerFor[ListFilesInput, ListFilesOutput] {
@@ -269,9 +254,7 @@ func handleListFiles(c *client.Client) mcp.ToolHandlerFor[ListFilesInput, ListFi
 			if i == 0 {
 				continue // skip the directory itself
 			}
-			fi := r.ToFileInfo()
-			addAppLink(ctx, c, &fi)
-			files = append(files, fi)
+			files = append(files, r.ToFileInfo())
 		}
 		return nil, ListFilesOutput{
 			Files: files,
@@ -296,9 +279,7 @@ func handleGetFileInfo(c *client.Client) mcp.ToolHandlerFor[GetFileInfoInput, Ge
 		if len(ms.Responses) == 0 {
 			return nil, GetFileInfoOutput{}, fmt.Errorf("no response for path %q", input.Path)
 		}
-		fi := ms.Responses[0].ToFileInfo()
-		addAppLink(ctx, c, &fi)
-		return nil, GetFileInfoOutput{FileInfo: fi}, nil
+		return nil, GetFileInfoOutput{FileInfo: ms.Responses[0].ToFileInfo()}, nil
 	}
 }
 
@@ -359,16 +340,13 @@ func handleDownloadFile(c *client.Client) mcp.ToolHandlerFor[DownloadFileInput, 
 			return nil, DownloadFileOutput{}, err
 		}
 		r := renderContent(data, ct, input.Path, tooBig)
-		links := linksFor(ctx, c, davPath(input.SpaceID, input.Path))
 		return nil, DownloadFileOutput{
 			Content:       r.content,
 			ContentType:   ct,
 			Size:          len(data),
 			Truncated:     r.truncated,
 			ExtractedFrom: r.extractedFrom,
-			WebURL:        links.WebURL,
-			AppURL:        links.AppURL,
-			AppName:       links.AppName,
+			WebURL:        webURLFor(ctx, c, davPath(input.SpaceID, input.Path)),
 		}, nil
 	}
 }
@@ -503,9 +481,7 @@ func handleGetResourceByID(c *client.Client) mcp.ToolHandlerFor[GetResourceByIDI
 		if len(ms.Responses) == 0 {
 			return nil, GetFileInfoOutput{}, fmt.Errorf("resource not found")
 		}
-		fi := ms.Responses[0].ToFileInfo()
-		addAppLink(ctx, c, &fi)
-		return nil, GetFileInfoOutput{FileInfo: fi}, nil
+		return nil, GetFileInfoOutput{FileInfo: ms.Responses[0].ToFileInfo()}, nil
 	}
 }
 

@@ -34,8 +34,6 @@ type SearchResult struct {
 	Score            string `json:"score,omitempty"`
 	Tags             string `json:"tags,omitempty"`
 	WebURL           string `json:"web_url,omitempty"`
-	AppURL           string `json:"app_url,omitempty"`
-	AppName          string `json:"app_name,omitempty"`
 }
 
 type SearchOutput struct {
@@ -57,13 +55,13 @@ type SearchByTagInput struct {
 func registerSearch(s *mcp.Server, c *client.Client) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_search",
-		Description: "Search files and folders by name (substring match; '*' and '?' wildcards supported), across all spaces or within one space. Content search works only if the oCIS server has full-text search enabled. Returns matching resources with highlights, relevance scores, a web_url per result that opens it in oCIS Web, and for documents an app_url that opens them in an app such as ONLYOFFICE.",
+		Description: "Search files and folders by name (substring match; '*' and '?' wildcards supported), across all spaces or within one space. Content search works only if the oCIS server has full-text search enabled. Returns matching resources with highlights, relevance scores, and a web_url per result that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleSearch(c))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_search_by_tag",
-		Description: "Search for files and folders by tag. Returns matching resources tagged with the specified value, each with a web_url that opens it in oCIS Web and, for documents, an app_url.",
+		Description: "Search for files and folders by tag. Returns matching resources tagged with the specified value, each with a web_url that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleSearchByTag(c))
 }
@@ -77,12 +75,10 @@ func searchPath(spaceID string) string {
 	return "/dav/spaces/"
 }
 
-// toSearchResults converts search matches, adding each file's app link (see addAppLink).
-func toSearchResults(ctx context.Context, c *client.Client, ms *client.MultiStatus) []SearchResult {
+func toSearchResults(ms *client.MultiStatus) []SearchResult {
 	results := make([]SearchResult, 0, len(ms.Responses))
 	for _, r := range ms.Responses {
 		fi := r.ToFileInfo()
-		addAppLink(ctx, c, &fi)
 		sr := SearchResult{
 			Name:             fi.Name,
 			Path:             fi.Path,
@@ -95,8 +91,6 @@ func toSearchResults(ctx context.Context, c *client.Client, ms *client.MultiStat
 			OwnerDisplayName: fi.OwnerDisplayName,
 			Tags:             fi.Tags,
 			WebURL:           fi.WebURL,
-			AppURL:           fi.AppURL,
-			AppName:          fi.AppName,
 		}
 		// Extract search-specific properties from the raw response.
 		for _, ps := range r.PropStats {
@@ -143,7 +137,7 @@ func handleSearch(c *client.Client) mcp.ToolHandlerFor[SearchInput, SearchOutput
 			return nil, SearchOutput{}, err
 		}
 
-		results := toSearchResults(ctx, c, ms)
+		results := toSearchResults(ms)
 		return nil, SearchOutput{
 			Results:    results,
 			TotalCount: len(results),
@@ -168,7 +162,7 @@ func handleSearchByTag(c *client.Client) mcp.ToolHandlerFor[SearchByTagInput, Se
 			return nil, SearchOutput{}, err
 		}
 
-		results := toSearchResults(ctx, c, ms)
+		results := toSearchResults(ms)
 		return nil, SearchOutput{
 			Results:    results,
 			TotalCount: len(results),
