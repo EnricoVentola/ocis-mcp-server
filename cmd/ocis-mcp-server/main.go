@@ -53,7 +53,7 @@ func main() {
 			Name:    "ocis-mcp-server",
 			Version: version,
 		},
-		nil,
+		&mcp.ServerOptions{Instructions: tools.ServerInstructions},
 	)
 
 	tools.RegisterAll(server, ocisClient, cfg)

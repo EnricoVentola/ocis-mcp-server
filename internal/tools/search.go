@@ -33,6 +33,7 @@ type SearchResult struct {
 	Highlights       string `json:"highlights,omitempty"`
 	Score            string `json:"score,omitempty"`
 	Tags             string `json:"tags,omitempty"`
+	WebURL           string `json:"web_url,omitempty"`
 }
 
 type SearchOutput struct {
@@ -54,13 +55,13 @@ type SearchByTagInput struct {
 func registerSearch(s *mcp.Server, c *client.Client) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_search",
-		Description: "Search files and folders by name (substring match; '*' and '?' wildcards supported), across all spaces or within one space. Content search works only if the oCIS server has full-text search enabled. Returns matching resources with highlights and relevance scores.",
+		Description: "Search files and folders by name (substring match; '*' and '?' wildcards supported), across all spaces or within one space. Content search works only if the oCIS server has full-text search enabled. Returns matching resources with highlights, relevance scores, and a web_url per result that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleSearch(c))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_search_by_tag",
-		Description: "Search for files and folders by tag. Returns matching resources tagged with the specified value.",
+		Description: "Search for files and folders by tag. Returns matching resources tagged with the specified value, each with a web_url that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleSearchByTag(c))
 }
@@ -89,6 +90,7 @@ func toSearchResults(ms *client.MultiStatus) []SearchResult {
 			OwnerID:          fi.OwnerID,
 			OwnerDisplayName: fi.OwnerDisplayName,
 			Tags:             fi.Tags,
+			WebURL:           fi.WebURL,
 		}
 		// Extract search-specific properties from the raw response.
 		for _, ps := range r.PropStats {

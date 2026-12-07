@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 )
 
@@ -45,6 +47,7 @@ type Prop struct {
 	Favorite         string `xml:"http://owncloud.org/ns favorite"`
 	ShareTypes       string `xml:"http://owncloud.org/ns share-types"`
 	Tags             string `xml:"http://owncloud.org/ns tags"`
+	PrivateLink      string `xml:"http://owncloud.org/ns privatelink"`
 	// Search-specific
 	Highlights string `xml:"http://owncloud.org/ns highlights"`
 	Score      string `xml:"http://owncloud.org/ns score"`
@@ -76,6 +79,10 @@ type FileInfo struct {
 	OwnerID          string `json:"owner_id,omitempty"`
 	OwnerDisplayName string `json:"owner_display_name,omitempty"`
 	Tags             string `json:"tags,omitempty"`
+	// WebURL is the resource's permanent link in oCIS Web (<oCIS URL>/f/<file ID>). Opened in a
+	// browser signed in to oCIS, it shows the resource and opens a file in its default app, for
+	// example ONLYOFFICE for office documents. It never downloads anything by itself.
+	WebURL string `json:"web_url,omitempty"`
 }
 
 // ToFileInfo converts a WebDAV Response to a FileInfo.
@@ -106,6 +113,7 @@ func (r *Response) ToFileInfo() FileInfo {
 		fi.OwnerID = p.OwnerID
 		fi.OwnerDisplayName = p.OwnerDisplayName
 		fi.Tags = p.Tags
+		fi.WebURL = p.PrivateLink
 		if p.Name != "" {
 			fi.Name = p.Name
 		}
@@ -119,6 +127,33 @@ func nameFromHref(href string) string {
 		return href[idx+1:]
 	}
 	return href
+}
+
+// PrivateLink returns the permanent oCIS Web link for a resource ID, built the way oCIS
+// builds its oc:privatelink property: <oCIS URL>/f/<file ID>. It returns "" for an empty ID.
+func (c *Client) PrivateLink(fileID string) string {
+	if fileID == "" {
+		return ""
+	}
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return ""
+	}
+	u.Path = path.Join(u.Path, "f", fileID)
+	return u.String()
+}
+
+// fillPrivateLinks sets oc:privatelink on resources whose response lacks it (older oCIS
+// search results, for example), so every resource with a file ID has a link.
+func (c *Client) fillPrivateLinks(ms *MultiStatus) {
+	for i := range ms.Responses {
+		for j := range ms.Responses[i].PropStats {
+			p := &ms.Responses[i].PropStats[j].Prop
+			if p.PrivateLink == "" && p.FileID != "" {
+				p.PrivateLink = c.PrivateLink(p.FileID)
+			}
+		}
+	}
 }
 
 // Propfind sends a PROPFIND request and parses the Multi-Status response.
@@ -141,6 +176,7 @@ func Propfind(ctx context.Context, c *Client, path string, depth string) (*Multi
     <oc:share-types/>
     <oc:tags/>
     <oc:name/>
+    <oc:privatelink/>
   </d:prop>
 </d:propfind>`
 
@@ -168,6 +204,7 @@ func Propfind(ctx context.Context, c *Client, path string, depth string) (*Multi
 	if err := xml.NewDecoder(resp.Body).Decode(&ms); err != nil {
 		return nil, fmt.Errorf("parsing PROPFIND response: %w", err)
 	}
+	c.fillPrivateLinks(&ms)
 	return &ms, nil
 }
 
@@ -320,6 +357,7 @@ func SearchReport(ctx context.Context, c *Client, path, pattern string, limit, o
     <oc:highlights/>
     <oc:score/>
     <oc:spaceid/>
+    <oc:privatelink/>
   </d:prop>
   <oc:search>
     <oc:pattern>%s</oc:pattern>
@@ -348,6 +386,7 @@ func SearchReport(ctx context.Context, c *Client, path, pattern string, limit, o
 	if err := xml.NewDecoder(resp.Body).Decode(&ms); err != nil {
 		return nil, fmt.Errorf("parsing search response: %w", err)
 	}
+	c.fillPrivateLinks(&ms)
 	return &ms, nil
 }
 
