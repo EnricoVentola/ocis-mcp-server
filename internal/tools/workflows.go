@@ -53,6 +53,8 @@ type FindAndDownloadOutput struct {
 	Truncated     bool   `json:"truncated"`
 	ExtractedFrom string `json:"extracted_from,omitempty"`
 	WebURL        string `json:"web_url,omitempty"`
+	AppURL        string `json:"app_url,omitempty"`
+	AppName       string `json:"app_name,omitempty"`
 }
 
 type ShareWithLinkInput struct {
@@ -94,7 +96,7 @@ func registerWorkflows(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_find_and_download",
-		Description: "Search for a file by name/pattern and download the first match. Combines search + download. Also returns the file's web_url for opening it in oCIS Web.",
+		Description: "Search for a file by name/pattern and download the first match. Combines search + download. Also returns the file's web_url and, for documents, app_url for opening it in oCIS.",
 		Annotations: readOnlyAnnotations(),
 	}, handleFindAndDownload(c))
 
@@ -238,6 +240,7 @@ func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadI
 		}
 
 		fi := ms.Responses[0].ToFileInfo()
+		addAppLink(ctx, c, &fi)
 		r := renderContent(data, ct, fi.Name, tooBig)
 		return nil, FindAndDownloadOutput{
 			FileName:      fi.Name,
@@ -247,6 +250,8 @@ func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadI
 			Truncated:     r.truncated,
 			ExtractedFrom: r.extractedFrom,
 			WebURL:        fi.WebURL,
+			AppURL:        fi.AppURL,
+			AppName:       fi.AppName,
 		}, nil
 	}
 }

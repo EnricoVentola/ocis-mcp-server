@@ -31,6 +31,15 @@ const webURLMultistatus = `<?xml version="1.0" encoding="UTF-8"?>
 
 const wantWebURL = "https://cloud.example.com/f/s1!cv"
 
+// The app link uses oCIS's public URL from the private link, not the test server's URL.
+const wantAppURL = "https://cloud.example.com/external?app=OnlyOffice&contextRouteName=files-spaces-personal&fileId=s1%21cv"
+
+// appList offers two apps for text/plain, with OnlyOffice as the server's default.
+const appList = `{"mime-types":[
+ {"mime_type":"image/png","ext":"png","app_providers":[]},
+ {"mime_type":"text/plain","ext":"txt","default_application":"OnlyOffice",
+  "app_providers":[{"name":"Collabora"},{"name":"OnlyOffice"}]}]}`
+
 // webURLServer answers PROPFIND and REPORT with webURLMultistatus and GET with the file.
 func webURLServer(t *testing.T) *client.Client {
 	t.Helper()
@@ -41,6 +50,11 @@ func webURLServer(t *testing.T) *client.Client {
 			w.WriteHeader(http.StatusMultiStatus)
 			_, _ = w.Write([]byte(webURLMultistatus))
 		case http.MethodGet:
+			if r.URL.Path == "/app/list" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(appList))
+				return
+			}
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write([]byte("CV text"))
 		default:
@@ -61,8 +75,8 @@ func TestWebURLInToolOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.WebURL != wantWebURL {
-			t.Errorf("web_url = %q, want %q", out.WebURL, wantWebURL)
+		if out.WebURL != wantWebURL || out.AppURL != wantAppURL || out.AppName != "OnlyOffice" {
+			t.Errorf("links = %q, %q, %q; want %q, %q, OnlyOffice", out.WebURL, out.AppURL, out.AppName, wantWebURL, wantAppURL)
 		}
 	})
 	t.Run("search", func(t *testing.T) {
@@ -70,8 +84,8 @@ func TestWebURLInToolOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(out.Results) != 1 || out.Results[0].WebURL != wantWebURL {
-			t.Errorf("results = %+v, want one with web_url %q", out.Results, wantWebURL)
+		if len(out.Results) != 1 || out.Results[0].WebURL != wantWebURL || out.Results[0].AppURL != wantAppURL {
+			t.Errorf("results = %+v, want one with web_url %q and app_url %q", out.Results, wantWebURL, wantAppURL)
 		}
 	})
 	t.Run("download_file", func(t *testing.T) {
@@ -79,8 +93,8 @@ func TestWebURLInToolOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.Content != "CV text" || out.WebURL != wantWebURL {
-			t.Errorf("content = %q, web_url = %q; want %q and %q", out.Content, out.WebURL, "CV text", wantWebURL)
+		if out.Content != "CV text" || out.WebURL != wantWebURL || out.AppURL != wantAppURL {
+			t.Errorf("content = %q, web_url = %q, app_url = %q", out.Content, out.WebURL, out.AppURL)
 		}
 	})
 	t.Run("find_and_download", func(t *testing.T) {
@@ -88,8 +102,8 @@ func TestWebURLInToolOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.WebURL != wantWebURL {
-			t.Errorf("web_url = %q, want %q", out.WebURL, wantWebURL)
+		if out.WebURL != wantWebURL || out.AppURL != wantAppURL || out.AppName != "OnlyOffice" {
+			t.Errorf("links = %q, %q, %q", out.WebURL, out.AppURL, out.AppName)
 		}
 	})
 }
@@ -116,9 +130,50 @@ func TestDownloadFileWithoutWebURL(t *testing.T) {
 }
 
 func TestServerInstructionsExplainWebURL(t *testing.T) {
-	for _, want := range []string{"web_url", "signed in to oCIS", "never downloads", `"path"`} {
+	for _, want := range []string{"app_url", "app_name", "web_url", "signed in to oCIS", "downloads a file by itself", `"path"`} {
 		if !strings.Contains(ServerInstructions, want) {
 			t.Errorf("ServerInstructions lacks %q", want)
+		}
+	}
+}
+
+// Folders get a web_url but never an app link.
+func TestListFilesAppLinksOnlyForFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/list" {
+			_, _ = w.Write([]byte(appList))
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+  <d:response><d:href>/dav/spaces/s1/</d:href><d:propstat><d:prop>
+    <d:resourcetype><d:collection/></d:resourcetype><oc:fileid>s1!root</oc:fileid>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/dav/spaces/s1/notes.txt</d:href><d:propstat><d:prop>
+    <d:resourcetype/><d:getcontenttype>text/plain</d:getcontenttype><oc:fileid>s1!notes</oc:fileid>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+  <d:response><d:href>/dav/spaces/s1/sub/</d:href><d:propstat><d:prop>
+    <d:resourcetype><d:collection/></d:resourcetype><oc:fileid>s1!sub</oc:fileid>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`))
+	}))
+	defer srv.Close()
+	c := client.New(newTestConfig(srv.URL))
+	_, out, err := handleListFiles(c)(context.Background(), &mcp.CallToolRequest{}, ListFilesInput{SpaceID: "s1", Path: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Files) != 2 {
+		t.Fatalf("files = %+v, want notes.txt and sub", out.Files)
+	}
+	for _, f := range out.Files {
+		if f.WebURL == "" {
+			t.Errorf("%s has no web_url", f.Name)
+		}
+		if gotApp := f.AppURL != ""; gotApp != (f.Type == "file") {
+			t.Errorf("%s (%s): app_url = %q", f.Name, f.Type, f.AppURL)
 		}
 	}
 }

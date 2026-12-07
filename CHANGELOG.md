@@ -28,10 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against oCIS with the user's own token.
 - **Tool switches**: the dashboard's Tools page can disable individual tools for everyone.
   Disabled tools are hidden from tools/list, clients are notified, and calls are refused.
-- **`web_url` on file results**: file and folder results from the listing, info, search and
-  download tools carry the item's permanent oCIS link (`<oCIS URL>/f/<file ID>`), which opens
-  files in their default oCIS Web app, such as ONLYOFFICE. Server instructions tell the model
-  to offer it as a link and not to present the WebDAV path as one.
+- **Links to open files in oCIS**: file and folder results from the listing, info, search
+  and download tools carry `web_url`, the item's permanent oCIS link, and documents also
+  `app_url`/`app_name`, which open them directly in the app oCIS uses for the type (such as
+  ONLYOFFICE), in the format of oCIS's open-with-web endpoint. Server instructions tell the
+  model to offer them and not to present the WebDAV path as a link.
   Saved to `OCIS_MCP_STATE_DIR/tools.json` (a volume at `/data` in the bundled compose file);
   an unreadable file stops startup rather than re-enabling tools.
 
@@ -50,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ocis_find_and_download` now uses the same substring pattern matching as `ocis_search`.
 - Downloads were silently cut at 1 MiB, which also corrupted larger office documents; files
   are now read up to 20 MiB and truncation is reported.
+- Office documents whose main part is not at the conventional name (Word Online, for example,
+  writes `word/document2.xml`) failed text extraction with "missing part word/document.xml".
+  The main part is now found through the package relationships (`_rels/.rels`).
 
 ## [1.1.0] - 2026-07-14
 
