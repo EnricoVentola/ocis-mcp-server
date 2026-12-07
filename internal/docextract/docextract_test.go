@@ -207,3 +207,89 @@ func TestExtractRejectsBadInput(t *testing.T) {
 		t.Error("want error for zip without word/document.xml")
 	}
 }
+
+// rootRels names the main document part the way _rels/.rels does in a real package.
+func rootRels(relType, target string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId1" Type="` + relType + `" Target="` + target + `"/>
+</Relationships>`
+}
+
+const (
+	transitionalOfficeDocument = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+	strictOfficeDocument       = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
+)
+
+// Word Online and some converters store the body as word/document2.xml; the name is only
+// found through _rels/.rels.
+func TestExtractDOCXMainPartFromRelationships(t *testing.T) {
+	body := `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>Royal Air Force</w:t></w:r></w:p></w:body></w:document>`
+	for name, rels := range map[string]string{
+		"relative target":    rootRels(transitionalOfficeDocument, "word/document2.xml"),
+		"absolute target":    rootRels(transitionalOfficeDocument, "/word/document2.xml"),
+		"strict OOXML types": rootRels(strictOfficeDocument, "word/document2.xml"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := makeZip(t, map[string]string{
+				"_rels/.rels":        rels,
+				"word/document2.xml": body,
+			})
+			text, _, err := Extract(data, DOCX, 1000)
+			if err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			if !strings.Contains(text, "Royal Air Force") {
+				t.Errorf("text = %q, want the body of word/document2.xml", text)
+			}
+		})
+	}
+}
+
+func TestExtractFallsBackWhenRelationshipsAreUnusable(t *testing.T) {
+	body := `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>fallback body</w:t></w:r></w:p></w:body></w:document>`
+	for name, rels := range map[string]string{
+		"malformed":      "<Relationships",
+		"missing target": rootRels(transitionalOfficeDocument, "word/nothing-here.xml"),
+		"external mode":  strings.Replace(rootRels(transitionalOfficeDocument, "https://example.com/x.xml"), `Target=`, `TargetMode="External" Target=`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := makeZip(t, map[string]string{"_rels/.rels": rels, "word/document.xml": body})
+			text, _, err := Extract(data, DOCX, 1000)
+			if err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			if !strings.Contains(text, "fallback body") {
+				t.Errorf("text = %q, want word/document.xml", text)
+			}
+		})
+	}
+}
+
+func TestExtractXLSXWorkbookFromRelationships(t *testing.T) {
+	data := makeZip(t, map[string]string{
+		"_rels/.rels": rootRels(transitionalOfficeDocument, "xl/workbook2.xml"),
+		"xl/workbook2.xml": `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+ xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+		"xl/_rels/workbook2.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/data.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="strings.xml"/>
+</Relationships>`,
+		"xl/strings.xml": `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Total</t></si></sst>`,
+		"xl/worksheets/data.xml": `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>42</v></c></row></sheetData></worksheet>`,
+	})
+	text, _, err := Extract(data, XLSX, 1000)
+	if err != nil {
+		t.Fatalf("Extract: %v", err)
+	}
+	for _, want := range []string{"## Sheet: Budget", "Total\t42"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text = %q, missing %q", text, want)
+		}
+	}
+}
