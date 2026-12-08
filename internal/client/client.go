@@ -95,7 +95,13 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 			retryAfter := resp.Header.Get("Retry-After")
 			delay := parseRetryAfter(retryAfter)
 			slog.Warn("rate limited, retrying", "attempt", attempt+1, "delay", delay)
-			time.Sleep(delay)
+			timer := time.NewTimer(delay)
+			select {
+			case <-req.Context().Done():
+				timer.Stop()
+				return nil, fmt.Errorf("HTTP request canceled while waiting to retry: %w", req.Context().Err())
+			case <-timer.C:
+			}
 			continue
 		}
 

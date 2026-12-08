@@ -254,16 +254,23 @@ func TestExtractFallsBackWhenRelationshipsAreUnusable(t *testing.T) {
 	for name, rels := range map[string]string{
 		"malformed":      "<Relationships",
 		"missing target": rootRels(transitionalOfficeDocument, "word/nothing-here.xml"),
-		"external mode":  strings.Replace(rootRels(transitionalOfficeDocument, "https://example.com/x.xml"), `Target=`, `TargetMode="External" Target=`, 1),
+		// An external relationship whose target happens to exist inside the package must
+		// still be skipped.
+		"external mode": rootRels(transitionalOfficeDocument, `word/decoy.xml" TargetMode="External`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			data := makeZip(t, map[string]string{"_rels/.rels": rels, "word/document.xml": body})
+			data := makeZip(t, map[string]string{
+				"_rels/.rels":       rels,
+				"word/document.xml": body,
+				"word/decoy.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:r><w:t>decoy</w:t></w:r></w:p></w:body></w:document>`,
+			})
 			text, _, err := Extract(data, DOCX, 1000)
 			if err != nil {
 				t.Fatalf("Extract: %v", err)
 			}
-			if !strings.Contains(text, "fallback body") {
-				t.Errorf("text = %q, want word/document.xml", text)
+			if !strings.Contains(text, "fallback body") || strings.Contains(text, "decoy") {
+				t.Errorf("text = %q, want word/document.xml only", text)
 			}
 		})
 	}
@@ -291,5 +298,18 @@ func TestExtractXLSXWorkbookFromRelationships(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("text = %q, missing %q", text, want)
 		}
+	}
+}
+
+// A workbook saved under a .docx name must fail as before rather than extract as an empty
+// Word document.
+func TestExtractDOCXRejectsOtherFormats(t *testing.T) {
+	data := makeZip(t, map[string]string{
+		"_rels/.rels": rootRels(transitionalOfficeDocument, "xl/workbook.xml"),
+		"xl/workbook.xml": `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheets><sheet name="S" sheetId="1"/></sheets></workbook>`,
+	})
+	if text, _, err := Extract(data, DOCX, 1000); err == nil {
+		t.Errorf("Extract = %q, nil; want an error for a spreadsheet read as DOCX", text)
 	}
 }

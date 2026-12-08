@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -120,5 +121,58 @@ func TestServerInstructionsExplainWebURL(t *testing.T) {
 		if !strings.Contains(ServerInstructions, want) {
 			t.Errorf("ServerInstructions lacks %q", want)
 		}
+	}
+}
+
+// A rate-limited link lookup must not hold back a finished download.
+func TestDownloadFileLinkLookupIsBounded(t *testing.T) {
+	old := webURLLookupTimeout
+	webURLLookupTimeout = 100 * time.Millisecond
+	defer func() { webURLLookupTimeout = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PROPFIND" {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+	c := client.New(newTestConfig(srv.URL))
+	start := time.Now()
+	_, out, err := handleDownloadFile(c)(context.Background(), &mcp.CallToolRequest{},
+		DownloadFileInput{SpaceID: "s1", Path: "/a.txt"})
+	if err != nil || out.Content != "hello" {
+		t.Fatalf("download = %q, %v", out.Content, err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("download took %v waiting for the optional link", d)
+	}
+}
+
+// Search fields from the 200 propstat survive a later 404 propstat for unknown properties.
+func TestSearchIgnoresNotFoundPropstats(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response>
+  <d:href>/dav/spaces/s1/a.txt</d:href>
+  <d:propstat><d:prop><d:resourcetype/><oc:fileid>s1!a</oc:fileid>
+    <oc:highlights>hit</oc:highlights><oc:score>0.5</oc:score><oc:spaceid>s1</oc:spaceid>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+  <d:propstat><d:prop><oc:privatelink/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+</d:response></d:multistatus>`))
+	}))
+	defer srv.Close()
+	c := client.New(newTestConfig(srv.URL))
+	_, out, err := handleSearch(c)(context.Background(), &mcp.CallToolRequest{}, SearchInput{Pattern: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Results) != 1 {
+		t.Fatalf("results = %+v", out.Results)
+	}
+	if r := out.Results[0]; r.Highlights != "hit" || r.Score != "0.5" || r.SpaceID != "s1" {
+		t.Errorf("result = %+v, want highlights, score and space_id from the 200 propstat", r)
 	}
 }

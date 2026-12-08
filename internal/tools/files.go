@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
@@ -227,9 +228,15 @@ func davPath(spaceID, path string) string {
 	return fmt.Sprintf("/dav/spaces/%s/%s", url.PathEscape(spaceID), path)
 }
 
+// webURLLookupTimeout bounds the optional web_url lookup after a download, so a slow or
+// rate-limiting oCIS cannot hold back content that is already there.
+var webURLLookupTimeout = 5 * time.Second
+
 // webURLFor looks up the oCIS Web link of the resource at davPath. It is best effort: the
-// caller already has what it asked for, so a failed lookup returns "" rather than an error.
+// caller already has what it asked for, so a failed or slow lookup returns "" rather than an error.
 func webURLFor(ctx context.Context, c *client.Client, davPath string) string {
+	ctx, cancel := context.WithTimeout(ctx, webURLLookupTimeout)
+	defer cancel()
 	ms, err := client.Propfind(ctx, c, davPath, "0")
 	if err != nil || len(ms.Responses) == 0 {
 		return ""

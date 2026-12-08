@@ -94,6 +94,9 @@ func toSearchResults(ms *client.MultiStatus) []SearchResult {
 		}
 		// Extract search-specific properties from the raw response.
 		for _, ps := range r.PropStats {
+			if !strings.Contains(ps.Status, "200") {
+				continue // properties oCIS does not have come back empty in a 404 propstat
+			}
 			sr.Highlights = ps.Prop.Highlights
 			sr.Score = ps.Prop.Score
 			sr.SpaceID = ps.Prop.SpaceID

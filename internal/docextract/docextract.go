@@ -248,25 +248,50 @@ func readRels(zr *zip.Reader, relsPart, sourceDir string) ([]rel, error) {
 
 // mainPart returns the package's main document part as named in _rels/.rels. Most files use
 // the conventional name (fallback), but some producers choose others, such as
-// word/document2.xml. If the root relationships are missing or unreadable, fallback is used.
-func mainPart(zr *zip.Reader, fallback string) string {
+// word/document2.xml. The part must have the root element the format calls for (root, such
+// as "document" for Word), so that a spreadsheet saved under a .docx name is not read as an
+// empty document. If no relationship names a suitable part, fallback is used.
+func mainPart(zr *zip.Reader, fallback, root string) string {
 	rels, err := readRels(zr, "_rels/.rels", "")
 	if err != nil {
 		return fallback
 	}
 	for _, r := range rels {
 		// Transitional and Strict OOXML use different namespaces with the same final segment.
-		if strings.HasSuffix(r.typ, "/officeDocument") && findFile(zr, r.target) != nil {
+		if strings.HasSuffix(r.typ, "/officeDocument") && rootElement(zr, r.target) == root {
 			return r.target
 		}
 	}
 	return fallback
 }
 
+// rootElement returns the local name of the root element of an XML part, or "" if the part
+// is missing or not XML.
+func rootElement(zr *zip.Reader, name string) string {
+	if findFile(zr, name) == nil {
+		return ""
+	}
+	rc, err := openPart(zr, name)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = rc.Close() }()
+	d := xml.NewDecoder(rc)
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return ""
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			return se.Name.Local
+		}
+	}
+}
+
 // --- DOCX ---
 
 func extractDOCX(zr *zip.Reader, w *writer) error {
-	doc := mainPart(zr, "word/document.xml")
+	doc := mainPart(zr, "word/document.xml", "document")
 	dir := path.Dir(doc)
 	// Headers usually carry the name and contact details on CVs and letterheads.
 	for _, h := range numberedParts(zr, path.Join(dir, "header"), ".xml") {
@@ -408,7 +433,7 @@ func headingPrefix(style, current string) string {
 // --- XLSX ---
 
 func extractXLSX(zr *zip.Reader, w *writer) error {
-	workbook := mainPart(zr, "xl/workbook.xml")
+	workbook := mainPart(zr, "xl/workbook.xml", "workbook")
 	dir := path.Dir(workbook)
 	rels, err := readRels(zr, relsPathFor(workbook), dir)
 	if err != nil {
@@ -605,7 +630,7 @@ func sheetRows(zr *zip.Reader, part string, shared []string, w *writer) error {
 // --- PPTX ---
 
 func extractPPTX(zr *zip.Reader, w *writer) error {
-	presentation := mainPart(zr, "ppt/presentation.xml")
+	presentation := mainPart(zr, "ppt/presentation.xml", "presentation")
 	for i, slide := range numberedParts(zr, path.Join(path.Dir(presentation), "slides", "slide"), ".xml") {
 		if err := w.write(fmt.Sprintf("## Slide %d", i+1)); err != nil {
 			return err

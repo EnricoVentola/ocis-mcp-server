@@ -212,7 +212,8 @@ text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not
 ### Opening files in oCIS (`web_url`)
 
 File results from `ocis_list_files`, `ocis_get_file_info`, `ocis_get_resource_by_id`,
-`ocis_search`, `ocis_search_by_tag`, `ocis_download_file` and `ocis_find_and_download` include a
+`ocis_search`, `ocis_search_by_tag`, `ocis_get_space_overview` (`root_files`),
+`ocis_download_file` and `ocis_find_and_download` include a
 `web_url`: the item's permanent oCIS link, `<oCIS URL>/f/<file ID>`. The server's instructions
 tell the model to offer it as a link.
 
