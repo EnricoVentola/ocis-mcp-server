@@ -422,3 +422,26 @@ func TestOAuthModeForwardsCallerToken(t *testing.T) {
 		t.Errorf("Authorization without caller token = %q, want empty", gotAuth)
 	}
 }
+
+// Waiting out a Retry-After must stop when the request's context ends.
+func TestDoRetryWaitRespectsContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := New(newTestConfig(srv.URL))
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	req, err := c.NewRequest(ctx, http.MethodGet, "/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := c.Do(req); err == nil {
+		t.Fatal("Do succeeded, want an error once the context ended")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Do returned after %v; it should stop waiting when the context ends", d)
+	}
+}

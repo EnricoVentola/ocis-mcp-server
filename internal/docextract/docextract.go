@@ -196,19 +196,113 @@ func attr(se xml.StartElement, local string) string {
 	return ""
 }
 
+// --- package relationships ---
+
+// rel is one internal relationship of an OPC (Office Open XML) package, with its target
+// resolved to an archive entry name.
+type rel struct{ id, typ, target string }
+
+// relsPathFor returns the name of the relationships part that belongs to part.
+func relsPathFor(part string) string {
+	return path.Join(path.Dir(part), "_rels", path.Base(part)+".rels")
+}
+
+// readRels parses the relationships part relsPart. Relative targets are resolved against
+// sourceDir, the folder of the part the relationships belong to ("" for the package root).
+// A missing relationships part yields no relationships.
+func readRels(zr *zip.Reader, relsPart, sourceDir string) ([]rel, error) {
+	if findFile(zr, relsPart) == nil {
+		return nil, nil
+	}
+	rc, err := openPart(zr, relsPart)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	var doc struct {
+		Rel []struct {
+			ID     string `xml:"Id,attr"`
+			Type   string `xml:"Type,attr"`
+			Target string `xml:"Target,attr"`
+			Mode   string `xml:"TargetMode,attr"`
+		} `xml:"Relationship"`
+	}
+	if err := xml.NewDecoder(rc).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", relsPart, err)
+	}
+	rels := make([]rel, 0, len(doc.Rel))
+	for _, r := range doc.Rel {
+		if strings.EqualFold(r.Mode, "External") {
+			continue
+		}
+		t := r.Target
+		if strings.HasPrefix(t, "/") {
+			t = path.Clean(strings.TrimPrefix(t, "/"))
+		} else {
+			t = path.Join(sourceDir, t)
+		}
+		rels = append(rels, rel{id: r.ID, typ: r.Type, target: t})
+	}
+	return rels, nil
+}
+
+// mainPart returns the package's main document part as named in _rels/.rels. Most files use
+// the conventional name (fallback), but some producers choose others, such as
+// word/document2.xml. The part must have the root element the format calls for (root, such
+// as "document" for Word), so that a spreadsheet saved under a .docx name is not read as an
+// empty document. If no relationship names a suitable part, fallback is used.
+func mainPart(zr *zip.Reader, fallback, root string) string {
+	rels, err := readRels(zr, "_rels/.rels", "")
+	if err != nil {
+		return fallback
+	}
+	for _, r := range rels {
+		// Transitional and Strict OOXML use different namespaces with the same final segment.
+		if strings.HasSuffix(r.typ, "/officeDocument") && rootElement(zr, r.target) == root {
+			return r.target
+		}
+	}
+	return fallback
+}
+
+// rootElement returns the local name of the root element of an XML part, or "" if the part
+// is missing or not XML.
+func rootElement(zr *zip.Reader, name string) string {
+	if findFile(zr, name) == nil {
+		return ""
+	}
+	rc, err := openPart(zr, name)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = rc.Close() }()
+	d := xml.NewDecoder(rc)
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return ""
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			return se.Name.Local
+		}
+	}
+}
+
 // --- DOCX ---
 
 func extractDOCX(zr *zip.Reader, w *writer) error {
+	doc := mainPart(zr, "word/document.xml", "document")
+	dir := path.Dir(doc)
 	// Headers usually carry the name and contact details on CVs and letterheads.
-	for _, h := range numberedParts(zr, "word/header", ".xml") {
+	for _, h := range numberedParts(zr, path.Join(dir, "header"), ".xml") {
 		if err := wordPart(zr, h, w); err != nil {
 			return err
 		}
 	}
-	if err := wordPart(zr, "word/document.xml", w); err != nil {
+	if err := wordPart(zr, doc, w); err != nil {
 		return err
 	}
-	for _, name := range []string{"word/footnotes.xml", "word/endnotes.xml"} {
+	for _, name := range []string{path.Join(dir, "footnotes.xml"), path.Join(dir, "endnotes.xml")} {
 		if findFile(zr, name) != nil {
 			if err := wordPart(zr, name, w); err != nil {
 				return err
@@ -339,11 +433,25 @@ func headingPrefix(style, current string) string {
 // --- XLSX ---
 
 func extractXLSX(zr *zip.Reader, w *writer) error {
-	shared, err := sharedStrings(zr)
+	workbook := mainPart(zr, "xl/workbook.xml", "workbook")
+	dir := path.Dir(workbook)
+	rels, err := readRels(zr, relsPathFor(workbook), dir)
+	if err != nil {
+		return fmt.Errorf("reading workbook relationships: %w", err)
+	}
+	targets := map[string]string{}
+	sharedPart := path.Join(dir, "sharedStrings.xml")
+	for _, r := range rels {
+		targets[r.id] = r.target
+		if strings.HasSuffix(r.typ, "/sharedStrings") {
+			sharedPart = r.target
+		}
+	}
+	shared, err := sharedStrings(zr, sharedPart)
 	if err != nil {
 		return err
 	}
-	sheets, err := workbookSheets(zr)
+	sheets, err := workbookSheets(zr, workbook, targets)
 	if err != nil {
 		return err
 	}
@@ -364,11 +472,11 @@ func extractXLSX(zr *zip.Reader, w *writer) error {
 	return nil
 }
 
-func sharedStrings(zr *zip.Reader) ([]string, error) {
-	if findFile(zr, "xl/sharedStrings.xml") == nil {
+func sharedStrings(zr *zip.Reader, part string) ([]string, error) {
+	if findFile(zr, part) == nil {
 		return nil, nil
 	}
-	rc, err := openPart(zr, "xl/sharedStrings.xml")
+	rc, err := openPart(zr, part)
 	if err != nil {
 		return nil, err
 	}
@@ -420,38 +528,10 @@ func sharedStrings(zr *zip.Reader) ([]string, error) {
 
 type sheetRef struct{ name, part string }
 
-// workbookSheets lists sheets in workbook order with their part names, resolved through
-// the workbook relationships.
-func workbookSheets(zr *zip.Reader) ([]sheetRef, error) {
-	targets := map[string]string{}
-	if findFile(zr, "xl/_rels/workbook.xml.rels") != nil {
-		rc, err := openPart(zr, "xl/_rels/workbook.xml.rels")
-		if err != nil {
-			return nil, err
-		}
-		var rels struct {
-			Rel []struct {
-				ID     string `xml:"Id,attr"`
-				Target string `xml:"Target,attr"`
-			} `xml:"Relationship"`
-		}
-		err = xml.NewDecoder(rc).Decode(&rels)
-		_ = rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("parsing workbook relationships: %w", err)
-		}
-		for _, r := range rels.Rel {
-			t := r.Target
-			if strings.HasPrefix(t, "/") {
-				t = strings.TrimPrefix(t, "/")
-			} else {
-				t = path.Join("xl", t)
-			}
-			targets[r.ID] = t
-		}
-	}
-
-	rc, err := openPart(zr, "xl/workbook.xml")
+// workbookSheets lists the sheets of the workbook part in workbook order, with their part
+// names resolved through the workbook relationships (targets, keyed by relationship ID).
+func workbookSheets(zr *zip.Reader, workbook string, targets map[string]string) ([]sheetRef, error) {
+	rc, err := openPart(zr, workbook)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +549,7 @@ func workbookSheets(zr *zip.Reader) ([]sheetRef, error) {
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "sheet" {
 			part := targets[attr(se, "id")]
 			if part == "" {
-				part = fmt.Sprintf("xl/worksheets/sheet%d.xml", len(sheets)+1)
+				part = path.Join(path.Dir(workbook), fmt.Sprintf("worksheets/sheet%d.xml", len(sheets)+1))
 			}
 			sheets = append(sheets, sheetRef{name: attr(se, "name"), part: part})
 		}
@@ -550,7 +630,8 @@ func sheetRows(zr *zip.Reader, part string, shared []string, w *writer) error {
 // --- PPTX ---
 
 func extractPPTX(zr *zip.Reader, w *writer) error {
-	for i, slide := range numberedParts(zr, "ppt/slides/slide", ".xml") {
+	presentation := mainPart(zr, "ppt/presentation.xml", "presentation")
+	for i, slide := range numberedParts(zr, path.Join(path.Dir(presentation), "slides", "slide"), ".xml") {
 		if err := w.write(fmt.Sprintf("## Slide %d", i+1)); err != nil {
 			return err
 		}

@@ -52,6 +52,7 @@ type FindAndDownloadOutput struct {
 	Size          int    `json:"size"`
 	Truncated     bool   `json:"truncated"`
 	ExtractedFrom string `json:"extracted_from,omitempty"`
+	WebURL        string `json:"web_url,omitempty"`
 }
 
 type ShareWithLinkInput struct {
@@ -93,7 +94,7 @@ func registerWorkflows(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_find_and_download",
-		Description: "Search for a file by name/pattern and download the first match. Combines search + download.",
+		Description: "Search for a file by name/pattern and download the first match. Combines search + download. Also returns the file's web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleFindAndDownload(c))
 
@@ -245,6 +246,7 @@ func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadI
 			Size:          len(data),
 			Truncated:     r.truncated,
 			ExtractedFrom: r.extractedFrom,
+			WebURL:        fi.WebURL,
 		}, nil
 	}
 }

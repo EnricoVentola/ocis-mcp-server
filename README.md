@@ -209,6 +209,25 @@ boundaries are kept as plain-text structure; formatting and images are dropped. 
 `extracted_from` field names the format. Documents up to 20 MiB are read, and up to 100 KiB of
 text is returned. Legacy binary formats (`.doc`, `.xls`, `.ppt`) and PDF are not extracted.
 
+### Opening files in oCIS (`web_url`)
+
+File results from `ocis_list_files`, `ocis_get_file_info`, `ocis_get_resource_by_id`,
+`ocis_search`, `ocis_search_by_tag`, `ocis_get_space_overview` (`root_files`),
+`ocis_download_file` and `ocis_find_and_download` include a
+`web_url`: the item's permanent oCIS link, `<oCIS URL>/f/<file ID>`. The server's instructions
+tell the model to offer it as a link.
+
+- The user must be signed in to oCIS in their browser, and the link only shows what their
+  oCIS permissions allow. It creates no share and changes nothing in oCIS.
+- A file opens in oCIS Web's default app for its type: office documents in the configured
+  office editor (ONLYOFFICE or Collabora), other types in a viewer if oCIS Web has one. A
+  file with no app, such as a `.zip`, is shown selected in its folder, and so is a document
+  while the office editor is down (oCIS then lists no app for it). The link never starts a
+  download by itself.
+- The link comes from oCIS (`oc:privatelink`), so it uses oCIS's public URL. If a response
+  lacks it, it is built from `OCIS_MCP_OCIS_URL` the same way; that URL must then be the
+  address users open oCIS at.
+
 ### Admin dashboard
 
 With `OCIS_MCP_ADMIN_UI=true` (oauth mode only) the server serves a dashboard at

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/owncloud/ocis-mcp-server/internal/client"
@@ -59,6 +60,8 @@ type DownloadFileOutput struct {
 	// ExtractedFrom names the document format (docx, xlsx, pptx, odt, ods, odp) when Content
 	// is text extracted from an office document rather than the file's raw bytes.
 	ExtractedFrom string `json:"extracted_from,omitempty"`
+	// WebURL opens the file in oCIS Web (see client.FileInfo.WebURL). Empty if it could not be looked up.
+	WebURL string `json:"web_url,omitempty"`
 }
 
 type MoveFileInput struct {
@@ -132,13 +135,13 @@ type ResourceMetadataOutput struct {
 func registerFiles(s *mcp.Server, c *client.Client) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_list_files",
-		Description: "List directory contents in a space. Returns file names, sizes, types, and modification dates.",
+		Description: "List directory contents in a space. Returns file names, sizes, types, modification dates, and a web_url per item that opens it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleListFiles(c))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_get_file_info",
-		Description: "Get metadata for a specific file or folder (size, type, permissions, owner).",
+		Description: "Get metadata for a specific file or folder (size, type, permissions, owner) and its web_url. Opened by a user signed in to oCIS, web_url shows the item in oCIS Web and opens a file in its default app, for example ONLYOFFICE for office documents. Files with no app (a .zip, say) are shown in their folder; the link never downloads anything.",
 		Annotations: readOnlyAnnotations(),
 	}, handleGetFileInfo(c))
 
@@ -156,7 +159,7 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_download_file",
-		Description: "Download file content from a space. Returns the content of text files, the extracted text of office documents (docx, xlsx, pptx, odt, ods, odp), or metadata for other binary files.",
+		Description: "Download file content from a space. Returns the content of text files, the extracted text of office documents (docx, xlsx, pptx, odt, ods, odp), or metadata for other binary files, plus the file's web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleDownloadFile(c))
 
@@ -192,7 +195,7 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_get_resource_by_id",
-		Description: "Get file or folder by unique resource ID.",
+		Description: "Get file or folder by unique resource ID, including its web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleGetResourceByID(c))
 
@@ -223,6 +226,22 @@ func davPath(spaceID, path string) string {
 		return fmt.Sprintf("/dav/spaces/%s/", url.PathEscape(spaceID))
 	}
 	return fmt.Sprintf("/dav/spaces/%s/%s", url.PathEscape(spaceID), path)
+}
+
+// webURLLookupTimeout bounds the optional web_url lookup after a download, so a slow or
+// rate-limiting oCIS cannot hold back content that is already there.
+var webURLLookupTimeout = 5 * time.Second
+
+// webURLFor looks up the oCIS Web link of the resource at davPath. It is best effort: the
+// caller already has what it asked for, so a failed or slow lookup returns "" rather than an error.
+func webURLFor(ctx context.Context, c *client.Client, davPath string) string {
+	ctx, cancel := context.WithTimeout(ctx, webURLLookupTimeout)
+	defer cancel()
+	ms, err := client.Propfind(ctx, c, davPath, "0")
+	if err != nil || len(ms.Responses) == 0 {
+		return ""
+	}
+	return ms.Responses[0].ToFileInfo().WebURL
 }
 
 func handleListFiles(c *client.Client) mcp.ToolHandlerFor[ListFilesInput, ListFilesOutput] {
@@ -334,6 +353,7 @@ func handleDownloadFile(c *client.Client) mcp.ToolHandlerFor[DownloadFileInput, 
 			Size:          len(data),
 			Truncated:     r.truncated,
 			ExtractedFrom: r.extractedFrom,
+			WebURL:        webURLFor(ctx, c, davPath(input.SpaceID, input.Path)),
 		}, nil
 	}
 }
