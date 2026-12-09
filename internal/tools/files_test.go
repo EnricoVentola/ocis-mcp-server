@@ -425,6 +425,11 @@ func TestDavPath(t *testing.T) {
 		{"s1", "", "/dav/spaces/s1/"},
 		{"s1", "/docs/file.txt", "/dav/spaces/s1/docs/file.txt"},
 		{"s1", "file.txt", "/dav/spaces/s1/file.txt"},
+		{"s1", "/docs/", "/dav/spaces/s1/docs/"},
+		{"s1", "/Invoices/Invoice #42.pdf", "/dav/spaces/s1/Invoices/Invoice%20%2342.pdf"},
+		{"s1", "/50% off?.txt", "/dav/spaces/s1/50%25%20off%3F.txt"},
+		{"s1", "/a%2Fb.txt", "/dav/spaces/s1/a%252Fb.txt"},
+		{"a$b", "/x.txt", "/dav/spaces/a$b/x.txt"},
 	}
 	for _, tt := range tests {
 		got := davPath(tt.spaceID, tt.path)

@@ -178,10 +178,13 @@ func parseRetryAfter(val string) time.Duration {
 	return 2 * time.Second
 }
 
-// ValidatePath rejects path traversal attempts.
+// ValidatePath rejects path traversal attempts: a ".." path segment. Names that merely
+// contain two dots, such as "v1..final.docx", are allowed.
 func ValidatePath(path string) error {
-	if strings.Contains(path, "..") {
-		return fmt.Errorf("path traversal detected: %q", path)
+	for _, segment := range strings.Split(path, "/") {
+		if segment == ".." {
+			return fmt.Errorf("path traversal detected: %q", path)
+		}
 	}
 	if strings.ContainsAny(path, "\x00") {
 		return fmt.Errorf("null byte in path: %q", path)

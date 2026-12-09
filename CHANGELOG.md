@@ -54,6 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Office documents whose main part is not at the conventional name (Word Online, for example,
   writes `word/document2.xml`) failed text extraction with "missing part word/document.xml".
   The main part is now found through the package relationships (`_rels/.rels`).
+- **File names with `#`, `?` or `%` could not be used** by the path-based file tools: the
+  path went into the URL unescaped, so `#` started a fragment, `?` a query and `%` an escape
+  sequence. Each path segment is now percent-encoded (also in the `Destination` header of
+  move and copy). Names that merely contain two dots, such as `v1..final.docx`, are no longer
+  rejected as path traversal; a `..` segment still is.
+- `ocis_find_and_download` could pick a folder that matched the pattern and fail to download
+  it. It now looks through up to 20 matches and downloads the first file, or reports that
+  only folders matched.
 
 ## [1.1.0] - 2026-07-14
 

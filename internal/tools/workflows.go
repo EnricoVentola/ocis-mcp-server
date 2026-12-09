@@ -94,7 +94,7 @@ func registerWorkflows(s *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ocis_find_and_download",
-		Description: "Search for a file by name/pattern and download the first match. Combines search + download. Also returns the file's web_url for opening it in oCIS Web.",
+		Description: "Search for a file by name/pattern and download the first matching file (folders are skipped). Combines search + download. Also returns the file's web_url for opening it in oCIS Web.",
 		Annotations: readOnlyAnnotations(),
 	}, handleFindAndDownload(c))
 
@@ -216,28 +216,47 @@ func handleCreateProjectSpace(c *client.Client) mcp.ToolHandlerFor[CreateProject
 	}
 }
 
+// findAndDownloadCandidates is how many search results ocis_find_and_download looks
+// through for the first file.
+const findAndDownloadCandidates = 20
+
 func handleFindAndDownload(c *client.Client) mcp.ToolHandlerFor[FindAndDownloadInput, FindAndDownloadOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, input FindAndDownloadInput) (*mcp.CallToolResult, FindAndDownloadOutput, error) {
 		if err := client.ValidateID("pattern", input.Pattern); err != nil {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("pattern is required")
 		}
-		// Step 1: Search (same pattern and scope handling as ocis_search)
-		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), scopedPattern(wrapSearchPattern(input.Pattern), input.SpaceID), 1, 0)
+		// Step 1: Search (same pattern and scope handling as ocis_search). Folders can match
+		// too, so look at several results and take the first file.
+		ms, err := client.SearchReport(ctx, c, searchPath(input.SpaceID), scopedPattern(wrapSearchPattern(input.Pattern), input.SpaceID), findAndDownloadCandidates, 0)
 		if err != nil {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("search step failed: %w", err)
 		}
 		if len(ms.Responses) == 0 {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("no files found matching pattern %q", input.Pattern)
 		}
+		match := -1
+		var folders []string
+		for i, r := range ms.Responses {
+			if r.ToFileInfo().Type == "file" {
+				match = i
+				break
+			}
+			folders = append(folders, r.ToFileInfo().Name)
+		}
+		if match < 0 {
+			return nil, FindAndDownloadOutput{}, fmt.Errorf(
+				"pattern %q matched only folders (%s); use ocis_list_files to see a folder's contents",
+				input.Pattern, strings.Join(folders, ", "))
+		}
 
-		// Step 2: Download the first match
-		href := ms.Responses[0].Href
+		// Step 2: Download the first matching file. Its href comes from oCIS already escaped.
+		href := ms.Responses[match].Href
 		data, ct, tooBig, err := client.DownloadMax(ctx, c, href, maxDocumentBytes)
 		if err != nil {
 			return nil, FindAndDownloadOutput{}, fmt.Errorf("download step failed: %w", err)
 		}
 
-		fi := ms.Responses[0].ToFileInfo()
+		fi := ms.Responses[match].ToFileInfo()
 		r := renderContent(data, ct, fi.Name, tooBig)
 		return nil, FindAndDownloadOutput{
 			FileName:      fi.Name,
