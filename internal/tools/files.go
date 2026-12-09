@@ -220,12 +220,15 @@ func registerFiles(s *mcp.Server, c *client.Client) {
 
 // --- Handlers ---
 
+// davPath returns the WebDAV URL path of path in a space. Each segment is percent-encoded so
+// that names containing '#', '?', '%' or spaces reach oCIS as names, instead of being read as
+// a fragment, a query or an escape sequence. A trailing slash is kept.
 func davPath(spaceID, path string) string {
-	path = strings.TrimLeft(path, "/")
-	if path == "" {
-		return fmt.Sprintf("/dav/spaces/%s/", url.PathEscape(spaceID))
+	segments := strings.Split(strings.TrimLeft(path, "/"), "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
 	}
-	return fmt.Sprintf("/dav/spaces/%s/%s", url.PathEscape(spaceID), path)
+	return fmt.Sprintf("/dav/spaces/%s/%s", url.PathEscape(spaceID), strings.Join(segments, "/"))
 }
 
 // webURLLookupTimeout bounds the optional web_url lookup after a download, so a slow or

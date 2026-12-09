@@ -157,6 +157,10 @@ func TestValidatePath(t *testing.T) {
 		{name: "root path", path: "/", wantErr: false},
 		{name: "single dot is ok", path: "/dav/spaces/./file.txt", wantErr: false},
 		{name: "dot-dot in middle", path: "foo/../bar", wantErr: true},
+		{name: "trailing dot-dot", path: "/docs/..", wantErr: true},
+		{name: "leading dot-dot", path: "../docs", wantErr: true},
+		{name: "two dots inside a name", path: "/docs/v1..final.docx", wantErr: false},
+		{name: "name starting with two dots", path: "/..hidden", wantErr: false},
 	}
 
 	for _, tt := range tests {
